@@ -76,16 +76,18 @@ CONFIGURE_STATIC_FLAG=()
 # enttest, olt) pull in extra code and are useless on a target board, so they
 # stay disabled to keep the build small and fast.
 #
-# haveged links against libhavege.la, which libtool builds. LDFLAGS=-static
-# alone does not make the result static: libtool still prefers the shared
-# libhavege unless --disable-shared is passed, and the daemon then keeps a
-# /lib/ld-musl-*.so.1 interpreter. Disabling shared libraries is what actually
-# produces a static binary.
+# haveged links through libtool (libhavege.la). libtool consumes -static in
+# --mode=link as its own option and drops it from the real gcc invocation, so
+# passing it via LDFLAGS has no effect and the binary keeps a
+# /lib/ld-musl-*.so.1 interpreter. --disable-shared makes libtool use the
+# static archive, and -static has to reach gcc through LIBS, which libtool
+# appends verbatim to the link line.
 if [[ "$LINKAGE" == static ]]; then
   CONFIGURE_STATIC_FLAG=(--enable-static --disable-shared)
-  HAVEGED_LDFLAGS="$HAVEGED_LDFLAGS -static"
+  HAVEGED_LIBS="-static"
 else
   CONFIGURE_STATIC_FLAG=(--disable-static --enable-shared)
+  HAVEGED_LIBS=""
   # musl's dynamic loader only accepts ET_DYN executables, so dynamic builds
   # must stay PIE. Keep RELRO but skip BIND_NOW: full RELRO relies on the
   # loader tightening RELRO pages, which musl's _dlstart does not do.
@@ -106,6 +108,7 @@ echo "jobs=$JOBS"
   cd "$HAVEGED_SRC"
   CFLAGS="$HAVEGED_CFLAGS" \
   LDFLAGS="$HAVEGED_LDFLAGS" \
+  LIBS="$HAVEGED_LIBS" \
   ./configure \
     --build="$BUILD_TRIPLET" \
     --host="$TARGET_TRIPLET" \
@@ -116,7 +119,7 @@ echo "jobs=$JOBS"
     --disable-diagnostic \
     "${CONFIGURE_STATIC_FLAG[@]}"
 
-  make -j "$JOBS"
+  make -j "$JOBS" LIBS="$HAVEGED_LIBS" LDFLAGS="$HAVEGED_LDFLAGS"
   make install
 )
 
