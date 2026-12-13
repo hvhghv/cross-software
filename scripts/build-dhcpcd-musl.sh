@@ -85,6 +85,18 @@ fi
 
 cd "$SRC_DIR"
 
+# Apply patches if they exist
+PATCH_DIR="$REPO_ROOT/patches/dhcpcd-${DHCPCD_VERSION}"
+if [[ -d "$PATCH_DIR" ]]; then
+  echo "Applying patches from $PATCH_DIR..."
+  for patch in "$PATCH_DIR"/*.patch; do
+    if [[ -f "$patch" ]]; then
+      echo "  Applying $(basename "$patch")..."
+      patch -p1 < "$patch" || die "failed to apply patch: $patch"
+    fi
+  done
+fi
+
 echo "Configuring dhcpcd ${DHCPCD_VERSION} for ${TARGET} (${LINK_TYPE})..."
 
 # Configure dhcpcd with minimal dependencies
