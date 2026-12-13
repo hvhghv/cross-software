@@ -124,8 +124,14 @@ stage_binutils() {
     make -j "$JOBS" DESTDIR="$prefix" install
   )
 
-  [[ -x "$prefix/bin/$TARGET_TRIPLET-as" ]] || die "native as was not built"
-  [[ -x "$prefix/bin/$TARGET_TRIPLET-ld" ]] || die "native ld was not built"
+  # binutils installs unprefixed tools into bin/ and the target-prefixed ones
+  # (as, ld, nm, ...) into <target>/bin/.
+  [[ -x "$prefix/bin/$TARGET_TRIPLET-as" ]] \
+    || [[ -x "$prefix/$TARGET_TRIPLET/bin/as" ]] \
+    || die "native as was not built"
+  [[ -x "$prefix/bin/$TARGET_TRIPLET-ld" ]] \
+    || [[ -x "$prefix/$TARGET_TRIPLET/bin/ld" ]] \
+    || die "native ld was not built"
   write_output binutils_prefix "$prefix"
 }
 
@@ -137,7 +143,7 @@ stage_gcc() {
   local gcc_flags=()
 
   [[ -d "$src" ]] || die "gcc source not found: $src"
-  [[ -x "$binutils_prefix/bin/$TARGET_TRIPLET-as" ]] \
+  [[ -d "$binutils_prefix/bin" ]] \
     || die "binutils stage must run before gcc"
   rm -rf "$obj" "$prefix"
   mkdir -p "$obj"
@@ -152,7 +158,7 @@ stage_gcc() {
     cd "$obj"
     # The freshly built native binutils must be found before the cross one so
     # that gcc links against the target assembler/linker it just produced.
-    PATH="$binutils_prefix/bin:$PATH" \
+    PATH="$binutils_prefix/bin:$binutils_prefix/$TARGET_TRIPLET/bin:$PATH" \
     CC="$CROSS_CC" CXX="$CROSS_CXX" \
     CFLAGS="$OPT_FLAGS" CXXFLAGS="$OPT_FLAGS" \
     CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
@@ -214,7 +220,7 @@ stage_finish() {
 
   (
     cd "$obj"
-    PATH="$binutils_prefix/bin:$PATH" \
+    PATH="$binutils_prefix/bin:$binutils_prefix/$TARGET_TRIPLET/bin:$PATH" \
     CC="$CROSS_CC" CXX="$CROSS_CXX" \
     CFLAGS="$OPT_FLAGS" CXXFLAGS="$OPT_FLAGS" \
     CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
@@ -229,6 +235,20 @@ stage_finish() {
   mkdir -p "$install_prefix"
   cp -a "$binutils_prefix/." "$install_prefix/"
   cp -a "$prefix/." "$install_prefix/"
+
+  # binutils installs as/ld/nm/... into <target>/bin without the target prefix,
+  # while the cross toolchain and every consumer expect bin/<target>-<tool>.
+  # Create the prefixed names so both layouts work.
+  if [[ -d "$install_prefix/$TARGET_TRIPLET/bin" ]]; then
+    for tool in "$install_prefix/$TARGET_TRIPLET/bin"/*; do
+      [[ -f "$tool" ]] || continue
+      name=$(basename "$tool")
+      case "$name" in
+        "$TARGET_TRIPLET"-*) continue ;;
+      esac
+      ln -sfn "../$TARGET_TRIPLET/bin/$name" "$install_prefix/bin/$TARGET_TRIPLET-$name"
+    done
+  fi
 
   # A native toolchain is flat: bin/, lib/, include/, libexec/ and the target
   # headers live directly under the prefix.
