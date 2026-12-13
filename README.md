@@ -69,6 +69,27 @@
 
 每个工具链包包含 `BUILDINFO.txt`、`VERSIONS.txt`、完整的 `TREE.txt`、`FILELIST.txt` 和 `LICENSES/`。Release 页面正文直接展示每个包的三级目录树，不再发布独立 tree/filelist 附件；Release assets 只包含工具链包、源码 bundle 和总 `SHA256SUMS`。CI 会验证 C/C++ 的 dynamic/static 编译运行、QEMU 跨架构运行、Linux UAPI headers、工具链可迁移性、debug/nodebug 调试段、nolto 的 `-flto` 拒绝，以及 LTO 工具链使用 `-flto` 的编译、链接和运行。
 
+### 原生（自举）工具链
+
+上面的工具链都是交叉工具链：编译器运行在 `x86_64-linux-musl`，产物面向其他架构。如果需要**在目标机器上直接编译**，使用 `build native musl gcc linux` workflow（`.github/workflows/build-native-musl-gcc-linux.yml`）：
+
+| 目标 | 编译器运行于 | 产物架构 |
+| --- | --- | --- |
+| `arm-linux-musleabi` | `arm-linux-musleabi` | `arm-linux-musleabi` |
+| `aarch64-linux-musl` | `aarch64-linux-musl` | `aarch64-linux-musl` |
+| `riscv64-linux-musl` | `riscv64-linux-musl` | `riscv64-linux-musl` |
+
+实现方式是利用 musl-cross-make 对 `NATIVE=1` 的原生支持（`HOST = TARGET`，`--with-sysroot=/`，产物目录 `build/<target>/<target>`），构建过程仍在 x86_64 runner 上进行，构建期需要执行的目标二进制（`cc1`、`as`、`ld` 等）通过 `binfmt_misc` + `qemu-user-static` 直接运行。因此构建慢于交叉工具链，但产物是真正的原生可执行文件。
+
+原生工具链同样拆分为 bootstrap、musl、finish 三个阶段，并同时构建 nolto 与 LTO 两种配置，发布产物为：
+
+- `musl-toolchain-<架构>-native-debug.tar.gz`
+- `musl-toolchain-<架构>-native-nodebug.tar.gz`
+- `musl-toolchain-<架构>-native-lto-nodebug.tar.gz`
+
+与交叉工具链不同，原生包的 prefix 本身就是 sysroot（`bin/`、`lib/`、`include/`、`libexec/`），没有 `<target>/` 子目录。CI 中所有编译器调用与产物运行都经 QEMU 执行，校验项与交叉工具链一致。tag `v15.1.0-musl-gcc-native` 会构建三个目标并创建 Release。
+
+
 ## GitHub Actions 发布规则
 
 每个软件使用独立 workflow 和独立 tag 后缀发布，tag 格式为：
@@ -86,6 +107,7 @@ v<版本号>-<软件名>
 - `v2.12-wpa_supplicant`：只触发 wpa_supplicant workflow，并发布四架构的动态/静态产物。
 - `v1.7.2-dtc`：只触发 DTC workflow，并发布四架构的 static/dynamic 产物。
 - `v15.1.0-musl-gcc`：构建并发布本仓库的四架构 musl 交叉工具链。
+- `v15.1.0-musl-gcc-native`：构建并发布三架构 musl 原生（自举）工具链。
 
 普通分支 push 只监听各软件自己的 workflow、源码包和构建/打包脚本。`archive/SHA256SUMS` 是共享校验文件，不作为 workflow 触发条件，避免新增或修改某个软件的 checksum 时导致所有软件一起重编译；构建时仍会执行 checksum 校验。
 
@@ -105,6 +127,19 @@ Dropbear 发布包命名为 `dropbear-<版本号>-<目标平台>-<dynamic|static
 - `bin/scp`
 
 Dropbear 的可选 `/etc` overlay 位于 `etc/dropbear/`，包含 `init.d/S95dropbear`、`init.d/K95dropbear` 和由启动脚本解析的 `ssh/sshd_config`。将该目录合并到目标机的 `/etc/` 后，首次执行 `/etc/init.d/S95dropbear start` 会在 `/etc/ssh/` 中自动生成配置缺失的 Ed25519、ECDSA 和 RSA host key。Dropbear 不原生读取 OpenSSH `sshd_config`，该模板只接受文件内列出的兼容指令，遇到不支持的指令会拒绝启动并报告行号。
+
+### Dropbear dynamic 构建的加固标志
+
+Dropbear 的 `configure` 默认开启 hardened build flags（`hardenbuild=1`）。在非 static 构建下，它会自动追加 `-fPIE`、`-pie` 以及 `-Wl,-z,now -Wl,-z,relro`。其中 `-z now`（BIND_NOW）要求动态加载器在启动阶段解析全部符号；在裁剪掉 `PT_GNU_RELRO` 处理的内核上，musl 动态加载器会在 `main()` 执行前就发生段错误，表现为**启动即 SIGSEGV 且无任何输出**。bash、busybox、gdb 的构建脚本不主动添加这些标志，因此只有 Dropbear 受影响。
+
+修复方式：dynamic 构建传入 `--disable-harden`，并手动加回不依赖加载器/内核 RELRO 行为的加固项：
+
+```text
+CFLAGS  += -fstack-protector-strong -D_FORTIFY_SOURCE=2
+LDFLAGS += -no-pie -Wl,-z,relro
+```
+
+static 构建保持 Dropbear 默认值（`STATIC=1` 时 configure 会跳过整个加固块）。构建脚本在打包前会用 `readelf` 校验 dynamic 产物为 `ET_EXEC` 且不含 `BIND_NOW`，防止回归。相关标志与判定结果记录在包内 `BUILD_INFO.txt` 的 `cflags`、`ldflags`、`harden` 字段中。
 
 wpa_supplicant workflow 可通过 `workflow_dispatch` 手动触发；只有 `v2.12-wpa_supplicant` tag 会创建 GitHub Release。每个目标同时生成 dynamic 和 static 两种 `wpa_supplicant-2.12-<目标平台>-<dynamic|static>.tar.gz`，包内包含：
 

@@ -1,0 +1,496 @@
+name: build native musl gcc linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Toolchain target to build
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - arm-linux-musleabi
+          - aarch64-linux-musl
+          - riscv64-linux-musl
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - '*-musl-gcc-native'
+    paths:
+      - '.github/workflows/build-native-musl-gcc-linux.yml'
+      - 'archive/binutils-2.44.tar.gz'
+      - 'archive/gcc-15.1.0.tar.xz'
+      - 'archive/gmp-6.3.0.tar.xz'
+      - 'archive/linux-5.8.5.tar.xz.part-*'
+      - 'archive/mpc-1.3.1.tar.gz'
+      - 'archive/mpfr-4.2.2.tar.xz'
+      - 'archive/musl-1.2.6.tar.gz'
+      - 'archive/musl-cross-make-227df8b99103f9c59f6570babf892978e293082f.tar.gz'
+      - 'scripts/*native-musl-toolchain*.sh'
+      - 'scripts/musl-toolchain-common.sh'
+      - 'scripts/test-musl-toolchain.sh'
+      - 'toolchains/musl-gcc/**'
+  pull_request:
+    paths:
+      - '.github/workflows/build-native-musl-gcc-linux.yml'
+      - 'archive/binutils-2.44.tar.gz'
+      - 'archive/gcc-15.1.0.tar.xz'
+      - 'archive/gmp-6.3.0.tar.xz'
+      - 'archive/linux-5.8.5.tar.xz.part-*'
+      - 'archive/mpc-1.3.1.tar.gz'
+      - 'archive/mpfr-4.2.2.tar.xz'
+      - 'archive/musl-1.2.6.tar.gz'
+      - 'archive/musl-cross-make-227df8b99103f9c59f6570babf892978e293082f.tar.gz'
+      - 'scripts/*native-musl-toolchain*.sh'
+      - 'scripts/musl-toolchain-common.sh'
+      - 'scripts/test-musl-toolchain.sh'
+      - 'toolchains/musl-gcc/**'
+
+permissions:
+  contents: read
+
+env:
+  TOOLCHAIN_RELEASE_ID: 15.1.0-musl1.2.6-linux5.8.5-r2
+  TOOLCHAIN_RELEASE_TAG: v15.1.0-musl-gcc-native
+
+jobs:
+  validate:
+    name: validate / offline sources and scripts
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate native musl-gcc release tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="$TOOLCHAIN_RELEASE_TAG"
+          if [ "$GITHUB_REF_NAME" != "$expected" ]; then
+            echo "Expected release tag $expected, got $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+
+      - name: Verify offline source archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum --ignore-missing -c archive/SHA256SUMS
+          cat archive/linux-5.8.5.tar.xz.part-* > "$RUNNER_TEMP/linux-5.8.5.tar.xz"
+          printf '%s  %s\n' \
+            9d4ec36b158734f86e583a56f5a03721807d606ea1df6a97e6dd993ea605947f \
+            "$RUNNER_TEMP/linux-5.8.5.tar.xz" \
+            | sha256sum -c -
+
+      - name: Validate shell scripts and locked configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/musl-toolchain-common.sh
+          bash -n scripts/build-native-musl-toolchain-stage.sh
+          bash -n scripts/package-native-musl-toolchain.sh
+          bash -n scripts/test-musl-toolchain.sh
+          grep -qx 'GCC_VER = 15.1.0' toolchains/musl-gcc/config.mak
+          grep -qx 'MUSL_VER = 1.2.6' toolchains/musl-gcc/config.mak
+          grep -qx 'LINUX_VER = 5.8.5' toolchains/musl-gcc/config.mak
+          grep -qx 'GCC_CONFIG += --disable-lto' toolchains/musl-gcc/config.mak
+          grep -qx 'GCC_VER = 15.1.0' toolchains/musl-gcc/config-lto.mak
+          grep -qx 'MUSL_VER = 1.2.6' toolchains/musl-gcc/config-lto.mak
+          grep -qx 'LINUX_VER = 5.8.5' toolchains/musl-gcc/config-lto.mak
+          grep -qx 'GCC_CONFIG += --enable-lto' toolchains/musl-gcc/config-lto.mak
+
+  prepare-sources:
+    name: prepare / offline source bundle
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    needs: validate
+    if: github.event_name != 'pull_request'
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      finish_matrix: ${{ steps.matrix.outputs.finish_matrix }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install source packaging dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3 zstd
+
+      - name: Select target matrices
+        id: matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          requested=all
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            requested='${{ inputs.target }}'
+          fi
+
+          case "$requested" in
+            all)
+              matrix='{"include":[{"arch":"arm","target":"arm-linux-musleabi","qemu":"qemu-arm-static"},{"arch":"aarch64","target":"aarch64-linux-musl","qemu":"qemu-aarch64-static"},{"arch":"riscv64","target":"riscv64-linux-musl","qemu":"qemu-riscv64-static"}]}'
+              ;;
+            arm-linux-musleabi)
+              matrix='{"include":[{"arch":"arm","target":"arm-linux-musleabi","qemu":"qemu-arm-static"}]}'
+              ;;
+            aarch64-linux-musl)
+              matrix='{"include":[{"arch":"aarch64","target":"aarch64-linux-musl","qemu":"qemu-aarch64-static"}]}'
+              ;;
+            riscv64-linux-musl)
+              matrix='{"include":[{"arch":"riscv64","target":"riscv64-linux-musl","qemu":"qemu-riscv64-static"}]}'
+              ;;
+            *)
+              echo "Unsupported requested target: $requested" >&2
+              exit 1
+              ;;
+          esac
+
+          finish_matrix=$(
+            MATRIX_JSON="$matrix" python3 -c \
+              'import json, os; source=json.loads(os.environ["MATRIX_JSON"]); print(json.dumps({"include": [dict(item, flavor=flavor) for item in source["include"] for flavor in ("nolto", "lto")]}, separators=(",", ":")))'
+          )
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "finish_matrix=$finish_matrix" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare source bundle
+        id: sources
+        shell: bash
+        run: bash scripts/prepare-musl-toolchain-sources.sh
+
+      - name: Upload source bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-musl-toolchain-source-bundle
+          path: |
+            ${{ steps.sources.outputs.source_bundle }}
+            ${{ steps.sources.outputs.source_checksum }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  bootstrap-toolchain:
+    name: bootstrap / ${{ matrix.target }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    needs: prepare-sources
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare-sources.outputs.matrix) }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf automake bison build-essential bzip2 file flex gawk \
+            gettext libtool patch python3 qemu-user-static rsync texinfo \
+            xz-utils zstd
+
+      - name: Register QEMU user-mode emulation for ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # binfmt_misc makes the target ELF binaries that the build has to run
+          # (cc1, as, ld, ...) executable directly on the x86_64 host.
+          sudo mkdir -p /proc/sys/fs/binfmt_misc
+          if ! mountpoint -q /proc/sys/fs/binfmt_misc; then
+            sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+          fi
+          "${{ matrix.qemu }}" --version
+          ls -l /proc/sys/fs/binfmt_misc/ | grep -F "${{ matrix.qemu }}" || {
+            echo "QEMU binfmt handler for ${{ matrix.qemu }} is not registered" >&2
+            exit 1
+          }
+
+      - name: Download source bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: native-musl-toolchain-source-bundle
+          path: stage-input
+
+      - name: Build bootstrap GCC, libgcc, and headers
+        id: stage
+        shell: bash
+        env:
+          TARGET_TRIPLET: ${{ matrix.target }}
+          TOOLCHAIN_STAGE: bootstrap
+          SOURCE_BUNDLE: ${{ github.workspace }}/stage-input/musl-toolchain-sources-${{ env.TOOLCHAIN_RELEASE_ID }}.tar.zst
+          JOBS: 2
+        run: bash scripts/build-native-musl-toolchain-stage.sh
+
+      - name: Upload bootstrap stage
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-musl-toolchain-bootstrap-${{ matrix.arch }}
+          path: ${{ steps.stage.outputs.stage_archive }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  build-musl:
+    name: musl / ${{ matrix.target }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    needs:
+      - prepare-sources
+      - bootstrap-toolchain
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare-sources.outputs.matrix) }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf automake bison build-essential bzip2 file flex gawk \
+            gettext libtool patch python3 qemu-user-static rsync texinfo \
+            xz-utils zstd
+
+      - name: Register QEMU user-mode emulation for ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /proc/sys/fs/binfmt_misc
+          if ! mountpoint -q /proc/sys/fs/binfmt_misc; then
+            sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+          fi
+          "${{ matrix.qemu }}" --version
+          ls -l /proc/sys/fs/binfmt_misc/ | grep -F "${{ matrix.qemu }}" || {
+            echo "QEMU binfmt handler for ${{ matrix.qemu }} is not registered" >&2
+            exit 1
+          }
+
+      - name: Download bootstrap stage
+        uses: actions/download-artifact@v4
+        with:
+          name: native-musl-toolchain-bootstrap-${{ matrix.arch }}
+          path: stage-input
+
+      - name: Build and install musl in the build sysroot
+        id: stage
+        shell: bash
+        env:
+          TARGET_TRIPLET: ${{ matrix.target }}
+          TOOLCHAIN_STAGE: musl
+          INPUT_STAGE_ARCHIVE: ${{ github.workspace }}/stage-input/bootstrap-native-${{ matrix.target }}.tar.zst
+          JOBS: 2
+        run: bash scripts/build-native-musl-toolchain-stage.sh
+
+      - name: Upload musl stage
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-musl-toolchain-musl-${{ matrix.arch }}
+          path: ${{ steps.stage.outputs.stage_archive }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  finish-toolchain:
+    name: finish and test / ${{ matrix.target }} / ${{ matrix.flavor }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    needs:
+      - prepare-sources
+      - build-musl
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare-sources.outputs.finish_matrix) }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install build, package, and QEMU dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf automake bison build-essential bzip2 file flex gawk \
+            gettext libtool patch python3 qemu-user-static rsync texinfo \
+            tree xz-utils zstd
+
+      - name: Register QEMU user-mode emulation for ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /proc/sys/fs/binfmt_misc
+          if ! mountpoint -q /proc/sys/fs/binfmt_misc; then
+            sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+          fi
+          "${{ matrix.qemu }}" --version
+          ls -l /proc/sys/fs/binfmt_misc/ | grep -F "${{ matrix.qemu }}" || {
+            echo "QEMU binfmt handler for ${{ matrix.qemu }} is not registered" >&2
+            exit 1
+          }
+
+      - name: Download musl stage
+        uses: actions/download-artifact@v4
+        with:
+          name: native-musl-toolchain-musl-${{ matrix.arch }}
+          path: stage-input
+
+      - name: Finish and install native GCC toolchain
+        id: build
+        shell: bash
+        env:
+          TARGET_TRIPLET: ${{ matrix.target }}
+          TOOLCHAIN_FLAVOR: ${{ matrix.flavor }}
+          TOOLCHAIN_STAGE: finish
+          INPUT_STAGE_ARCHIVE: ${{ github.workspace }}/stage-input/musl-native-${{ matrix.target }}.tar.zst
+          JOBS: 2
+        run: bash scripts/build-native-musl-toolchain-stage.sh
+
+      - name: Package and test final native toolchains
+        id: package
+        shell: bash
+        env:
+          TARGET_TRIPLET: ${{ matrix.target }}
+          TOOLCHAIN_FLAVOR: ${{ matrix.flavor }}
+          QEMU_RUNNER: ${{ matrix.qemu }}
+          INSTALL_PREFIX: ${{ steps.build.outputs.install_prefix }}
+        run: bash scripts/package-native-musl-toolchain.sh
+
+      - name: Upload native debug toolchain
+        if: matrix.flavor == 'nolto'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-musl-toolchain-${{ matrix.arch }}-native-debug
+          path: |
+            dist/musl-toolchain-native/musl-toolchain-${{ matrix.arch }}-native-debug.tar.gz
+            dist/musl-toolchain-native/musl-toolchain-${{ matrix.arch }}-native-debug.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload native nodebug toolchain
+        if: matrix.flavor == 'nolto'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-musl-toolchain-${{ matrix.arch }}-native-nodebug
+          path: |
+            dist/musl-toolchain-native/musl-toolchain-${{ matrix.arch }}-native-nodebug.tar.gz
+            dist/musl-toolchain-native/musl-toolchain-${{ matrix.arch }}-native-nodebug.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload native LTO nodebug toolchain
+        if: matrix.flavor == 'lto'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-musl-toolchain-${{ matrix.arch }}-native-lto-nodebug
+          path: |
+            dist/musl-toolchain-native/musl-toolchain-${{ matrix.arch }}-native-lto-nodebug.tar.gz
+            dist/musl-toolchain-native/musl-toolchain-${{ matrix.arch }}-native-lto-nodebug.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload compact release trees
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-musl-toolchain-${{ matrix.arch }}-native-${{ matrix.flavor }}-metadata
+          path: dist/musl-toolchain-native/*.release-tree.md
+          if-no-files-found: error
+
+  release:
+    name: release / native musl gcc toolchains
+    runs-on: ubuntu-22.04
+    needs:
+      - prepare-sources
+      - finish-toolchain
+    if: startsWith(github.ref, 'refs/tags/') && endsWith(github.ref_name, '-musl-gcc-native')
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download final toolchain packages and release trees
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-musl-toolchain-*
+          merge-multiple: true
+          path: release-artifacts
+
+      - name: Download source bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: native-musl-toolchain-source-bundle
+          path: release-artifacts
+
+      - name: Generate release page body
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-artifacts
+          {
+            echo "# Native musl GCC toolchains ($TOOLCHAIN_RELEASE_ID)"
+            echo
+            echo "Self-hosted toolchains: the compiler runs on the target"
+            echo "architecture and produces binaries for that same architecture."
+            echo
+            echo "| target | host | variant |"
+            echo "| --- | --- | --- |"
+            for tree in musl-toolchain-*-native-*.release-tree.md; do
+              [ -f "$tree" ] || continue
+              name=${tree%.release-tree.md}
+              arch=$(sed -E 's/^musl-toolchain-(.*)-native-.*$/\1/' <<< "$name")
+              variant=${name##*-}
+              case "$arch" in
+                arm) target=arm-linux-musleabi ;;
+                aarch64) target=aarch64-linux-musl ;;
+                riscv64) target=riscv64-linux-musl ;;
+                *) target=$arch ;;
+              esac
+              echo "| \`$target\` | \`$target\` | $variant |"
+            done
+            echo
+            echo "## Checksums"
+            echo
+            echo '```text'
+            cat ./*.sha256
+            echo '```'
+            echo
+            echo "## Contents"
+            echo
+            cat ./*.release-tree.md
+          } > release-body.md
+
+      - name: Compute checksum manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-artifacts
+          sha256sum ./*.tar.gz ./*.tar.zst > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TOOLCHAIN_RELEASE_TAG }}
+          name: musl-gcc ${{ env.TOOLCHAIN_RELEASE_ID }} (native)
+          body_path: release-artifacts/release-body.md
+          files: |
+            release-artifacts/*.tar.gz
+            release-artifacts/*.tar.gz.sha256
+            release-artifacts/*.tar.zst
+            release-artifacts/SHA256SUMS
+          fail_on_unmatched_files: false
