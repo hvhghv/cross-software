@@ -1,0 +1,109 @@
+#!/bin/sh
+#
+# Start the haveged entropy daemon early so that anything generating keys
+# (dropbear host keys, wpa_supplicant, ...) does not block on /dev/random.
+#
+# The deterministic RNG based on CPU timing jitter is what keeps this cheap on
+# small boards; without it dropbearkey can stall for minutes waiting for the
+# kernel entropy pool to fill.
+
+DAEMON=${HAVEGED_BIN:-/usr/sbin/haveged}
+PIDFILE=${HAVEGED_PIDFILE:-/run/haveged.pid}
+# -w writes to /dev/random as well as /dev/urandom, -v 1 keeps logging quiet
+# but still reports the pool fill level.
+HAVEGED_ARGS=${HAVEGED_ARGS:--w 1024 -v 1}
+
+is_running() {
+  [ -s "$PIDFILE" ] || return 1
+  pid=$(cat "$PIDFILE" 2>/dev/null) || return 1
+  case "$pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ -r "/proc/$pid/comm" ] || return 1
+  IFS= read -r name < "/proc/$pid/comm" || return 1
+  [ "$name" = haveged ]
+}
+
+start_haveged() {
+  [ -x "$DAEMON" ] || {
+    echo "haveged binary not found: $DAEMON" >&2
+    return 1
+  }
+
+  if is_running; then
+    echo "haveged is already running"
+    return 0
+  fi
+
+  mkdir -p "$(dirname "$PIDFILE")" || return 1
+  rm -f "$PIDFILE"
+
+  # haveged needs /dev/random to be writable; on a kernel without
+  # CONFIG_RANDOM_TRUST_CPU the pool starts empty and this is exactly the
+  # situation the daemon exists to fix.
+  "$DAEMON" $HAVEGED_ARGS -p "$PIDFILE" || {
+    echo "haveged failed to start" >&2
+    return 1
+  }
+
+  # Give it a moment to seed the pool before later init scripts run.
+  tries=0
+  while [ "$tries" -lt 20 ]; do
+    if [ -r /proc/sys/kernel/random/entropy_avail ]; then
+      avail=$(cat /proc/sys/kernel/random/entropy_avail 2>/dev/null || echo 0)
+      if [ "${avail:-0}" -ge 256 ] 2>/dev/null; then
+        echo "haveged started, entropy_avail=$avail"
+        return 0
+      fi
+    else
+      break
+    fi
+    tries=$((tries + 1))
+    sleep 0.1
+  done
+
+  echo "haveged started"
+  return 0
+}
+
+stop_haveged() {
+  if ! is_running; then
+    rm -f "$PIDFILE"
+    return 0
+  fi
+  pid=$(cat "$PIDFILE")
+  kill "$pid" 2>/dev/null || true
+  tries=0
+  while [ "$tries" -lt 50 ] && kill -0 "$pid" 2>/dev/null; do
+    tries=$((tries + 1))
+    sleep 0.1
+  done
+  kill -9 "$pid" 2>/dev/null || true
+  rm -f "$PIDFILE"
+  echo "haveged stopped"
+}
+
+case "${1:-start}" in
+  start)
+    start_haveged
+    ;;
+  stop)
+    stop_haveged
+    ;;
+  restart)
+    stop_haveged
+    start_haveged
+    ;;
+  status)
+    if is_running; then
+      echo "haveged is running (pid $(cat "$PIDFILE"))"
+    else
+      echo "haveged is not running"
+      exit 1
+    fi
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart|status}" >&2
+    exit 2
+    ;;
+esac

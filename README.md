@@ -32,6 +32,7 @@
 - `dtc-1.7.2.tar.gz`
 - `gdb-15.1.tar.gz`
 - `gmp-6.3.0.tar.xz`
+- `haveged-1.9.27.tar.gz`
 - `hostapd-2.12.tar.gz`
 - `libnl-3.12.0.tar.gz`
 - `mpc-1.3.1.tar.gz`
@@ -116,6 +117,7 @@ v<版本号>-<软件名>
 - `v5.3-bash`：只触发 Bash workflow，并发布四架构的 dynamic/static 产物。
 - `v2.12-wpa_supplicant`：只触发 wpa_supplicant workflow，并发布四架构的动态/静态产物。
 - `v1.7.2-dtc`：只触发 DTC workflow，并发布四架构的 static/dynamic 产物。
+- `v1.9.27-haveged`：只触发 haveged workflow，并发布四架构的 static/dynamic 产物。
 - `v15.1.0-musl-gcc`：构建并发布本仓库的四架构 musl 交叉工具链。
 - `v15.1.0-musl-gcc-native`：构建并发布三架构 musl 原生（自举）工具链。
 
@@ -154,6 +156,18 @@ LDFLAGS += -pie -Wl,-z,relro
 ```
 
 static 构建保持 Dropbear 默认值（`STATIC=1` 时 configure 会跳过整个加固块）。构建脚本在打包前会用 `readelf` 校验 dynamic 产物为 PIE（`ET_DYN`）且不含 `BIND_NOW`，防止回归。保留 PIE 是因为它是独立的加固项且与本次崩溃无关，去掉只会造成净损失。相关标志与判定结果记录在包内 `BUILD_INFO.txt` 的 `cflags`、`ldflags`、`harden` 字段中。
+
+### haveged（熵池补充）
+
+`dropbearkey` 首次生成 host key 时会从 `/dev/random` 读取随机数。裁剪过的板端内核熵池很小，且没有硬件 RNG，这一读会阻塞数分钟，表现为 `S95dropbear` 启动"卡死"。`haveged` 用 CPU 计时抖动持续向熵池补充随机数，是这类板子的标准解决办法。
+
+`build haveged linux musl` workflow（`.github/workflows/build-haveged-linux-musl.yml`）为四个目标各生成 dynamic 和 static 两种 `haveged-1.9.27-<目标平台>-<dynamic|static>.tar.gz`，包内包含：
+
+- `sbin/haveged`
+
+构建时关闭了 `nistest`、`enttest`、`olt`、`diagnostic`，只保留守护进程本体，产物更小、构建更快。dynamic 构建沿用与 Dropbear 相同的 PIE + 部分 RELRO 策略（`-fPIE -pie -Wl,-z,relro`，不含 `-z now`），并在打包前用 `readelf` 校验 `ET_DYN` 且无 `BIND_NOW`。
+
+对应的 `/etc` overlay 位于 `etc/haveged/`，包含 `init.d/S10haveged`。编号 `S10` 让它在 `rcS` 中早于 `S95dropbear` 启动，脚本会在启动后轮询 `/proc/sys/kernel/random/entropy_avail`，等熵池达到 256 位再返回，确保后续 host key 生成不会阻塞。支持 `start`、`stop`、`restart`、`status`，可用 `HAVEGED_BIN`、`HAVEGED_PIDFILE`、`HAVEGED_ARGS` 覆盖默认值。
 
 wpa_supplicant workflow 可通过 `workflow_dispatch` 手动触发；只有 `v2.12-wpa_supplicant` tag 会创建 GitHub Release。每个目标同时生成 dynamic 和 static 两种 `wpa_supplicant-2.12-<目标平台>-<dynamic|static>.tar.gz`，包内包含：
 
