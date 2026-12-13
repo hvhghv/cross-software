@@ -1,13 +1,30 @@
-diff --git a/src/control.c b/src/control.c
-index abc1234..def5678 100644
---- a/src/control.c
-+++ b/src/control.c
-@@ -380,6 +380,7 @@ control_new(struct dhcpcd_ctx *ctx, int fd, unsigned int flags)
- {
- 	struct fd_list *l;
- 	size_t cnt;
+*** src/control.c	Mon Dec 15 00:00:00 2025
+--- src/control.c	Mon Dec 15 00:00:00 2025
+***************
+*** 380,390 ****
+  	struct fd_list *l;
+  	size_t cnt;
+  #ifdef PRIVSEP
+  	struct fd_list *n;
+  	unsigned int id;
+  #endif
+  
+  	l = control_find(ctx, fd);
+  	if (l != NULL) {
+  		l->flags = flags;
+  		return l;
+  	}
+--- 380,390 ----
+  	struct fd_list *l;
+  	size_t cnt;
 +	struct fd_list *n;
- #ifdef PRIVSEP
+  #ifdef PRIVSEP
 -	struct fd_list *n;
- 	unsigned int id;
- #endif
+  	unsigned int id;
+  #endif
+  
+  	l = control_find(ctx, fd);
+  	if (l != NULL) {
+  		l->flags = flags;
+  		return l;
+  	}
