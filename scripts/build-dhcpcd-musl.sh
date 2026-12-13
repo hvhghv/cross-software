@@ -89,20 +89,21 @@ echo "Configuring dhcpcd ${DHCPCD_VERSION} for ${TARGET} (${LINK_TYPE})..."
 
 # Configure dhcpcd with minimal dependencies
 # Disable features that may cause issues with musl
+export AR="$AR"
+export RANLIB="$RANLIB"
+export STRIP="$STRIP"
+
 ./configure \
   --prefix="/usr" \
   --sysconfdir="/etc" \
   --libexecdir="/usr/libexec" \
-  --with-udev \
   --enable-embedded \
   --disable-privsep \
   --disable-seccomp \
   --without-openssl \
   --without-libpcap \
-  CC="$CC" \
-  AR="$AR" \
-  RANLIB="$RANLIB" \
-  STRIP="$STRIP"
+  --without-udev \
+  CC="$CC"
 
 # Set compiler flags
 if [[ "$LINK_TYPE" == "static" ]]; then
