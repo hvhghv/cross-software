@@ -172,11 +172,16 @@ stage_gcc() {
 
   # GCC needs GMP, MPFR and MPC headers and libraries. The cross sysroot does
   # not ship them (they are build-time only for the cross toolchain), so the
-  # sources are linked into the GCC tree and GCC builds them in-tree.
+  # sources are placed inside the GCC tree and GCC builds them in-tree.
+  # A symlink is not enough: GCC's configure tests for $srcdir/gmp/gmp.h and
+  # does not follow links there, so copy the trees instead.
   for dep in "gmp-$GMP_VERSION" "mpfr-$MPFR_VERSION" "mpc-$MPC_VERSION"; do
     [[ -d "$MCM_ROOT/$dep" ]] || die "missing dependency source: $MCM_ROOT/$dep"
-    ln -sfn "../../$dep" "$src/${dep%%-*}"
+    dest="$src/${dep%%-*}"
+    rm -rf "$dest"
+    cp -a "$MCM_ROOT/$dep" "$dest"
   done
+  echo "in-tree dependencies: $(ls -d "$src"/gmp "$src"/mpfr "$src"/mpc 2>&1 | tr '\n' ' ')"
 
   (
     cd "$obj"
