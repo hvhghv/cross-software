@@ -79,9 +79,19 @@
 | `aarch64-linux-musl` | `aarch64-linux-musl` | `aarch64-linux-musl` |
 | `riscv64-linux-musl` | `riscv64-linux-musl` | `riscv64-linux-musl` |
 
-实现方式是利用 musl-cross-make 对 `NATIVE=1` 的原生支持（`HOST = TARGET`，`--with-sysroot=/`，产物目录 `build/<target>/<target>`），构建过程仍在 x86_64 runner 上进行，构建期需要执行的目标二进制（`cc1`、`as`、`ld` 等）通过 `binfmt_misc` + `qemu-user-static` 直接运行。因此构建慢于交叉工具链，但产物是真正的原生可执行文件。
+实现方式是用**交叉工具链作为 bootstrap 编译器做二次构建**，而不是 musl-cross-make 的 `NATIVE=1`。`NATIVE=1` 只改写 `HOST`、`SYSROOT` 和 `--host`，但 `obj_musl`/`obj_gcc` 的依赖链写在 `litecross/Makefile` 的 `ifeq ($(HOST),)` 分支里，开启 `NATIVE=1` 后该分支被跳过，`obj_musl` 从未真正构建，最终报 `cd: can't cd to obj_musl` 失败。
 
-原生工具链同样拆分为 bootstrap、musl、finish 三个阶段，并同时构建 nolto 与 LTO 两种配置，发布产物为：
+因此改为常规的两趟构建，由 `v15.1.0-musl-gcc` Release 中的交叉工具链驱动：
+
+```text
+交叉工具链 (x86_64 → <target>)
+  └─ configure --build=x86_64-linux-musl --host=<target> --target=<target>
+       └─ 产物：运行在 <target> 上、编译 <target> 的工具链
+```
+
+`--build` 是执行构建的机器（x86_64），`--host` 是产物运行的机器（目标架构）。构建期需要执行的目标二进制（`as`、`ld`、`cc1` 等）通过 `binfmt_misc` + `qemu-user-static` 直接运行，workflow 会显式注册并校验 handler 已启用。
+
+原生工具链拆分为 binutils、gcc、finish 三个阶段，并同时构建 nolto 与 LTO 两种配置，发布产物为：
 
 - `musl-toolchain-<架构>-native-debug.tar.gz`
 - `musl-toolchain-<架构>-native-nodebug.tar.gz`

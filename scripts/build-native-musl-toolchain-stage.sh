@@ -6,16 +6,28 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=musl-toolchain-common.sh
 source "$SCRIPT_DIR/musl-toolchain-common.sh"
 
-# Builds a self-hosted (native) musl toolchain, i.e. a compiler that runs on
+# Builds a self-hosted (native) musl toolchain: the result runs on
 # TARGET_TRIPLET and produces binaries for TARGET_TRIPLET.
 #
-# musl-cross-make supports this natively through NATIVE=1, which makes
-# litecross set HOST=$(TARGET), configure binutils/gcc with --host=$(TARGET)
-# and --with-sysroot=/, and place objects in build/<TARGET>/<TARGET>.
+# musl-cross-make's NATIVE=1 is not usable here. It only rewrites HOST,
+# SYSROOT and --host, but the obj_musl/obj_gcc dependency chain lives inside
+# the "ifeq ($(HOST),)" branch of litecross/Makefile. With NATIVE=1 that branch
+# is skipped, so obj_musl is never actually built and the build dies with
+# "cd: can't cd to obj_musl".
 #
-# The build itself is still driven by the x86_64 host, so every target binary
-# that has to run during the build (cc1, as, ld, ...) is executed through the
-# binfmt_misc/QEMU user-mode emulator registered by the workflow.
+# Instead this runs a conventional two-pass build driven by the existing cross
+# toolchain:
+#
+#   pass 1 (binutils)  --build=<host> --host=<target> --target=<target>
+#   pass 2 (gcc)       --build=<host> --host=<target> --target=<target>
+#
+# --build is the machine running the build (x86_64), --host is the machine the
+# produced binaries run on (the target). The cross toolchain supplies a
+# compiler that emits target code, and the target sysroot comes from the
+# matching cross toolchain package.
+#
+# Target binaries that must execute during the build (as, ld, cc1, ...) run
+# through binfmt_misc + qemu-user-static, which the workflow registers.
 
 TARGET_TRIPLET=${TARGET_TRIPLET:?TARGET_TRIPLET is required}
 TOOLCHAIN_STAGE=${TOOLCHAIN_STAGE:?TOOLCHAIN_STAGE is required}
@@ -38,81 +50,218 @@ MCM_ROOT=$(native_mcm_root "$TARGET_TRIPLET")
 BUILD_ROOT=$(native_build_root "$TARGET_TRIPLET")
 guard_toolchain_work_root "$WORK_ROOT"
 
-run_stage_make() (
-  # litecross expands PWD into the GCC target-binutils paths.
-  cd "$BUILD_ROOT"
-  make NATIVE=1 "$@"
-)
+# The cross toolchain is the bootstrap compiler. It is unpacked by the
+# workflow into CROSS_TOOLCHAIN_ROOT and provides <target>-gcc plus a sysroot.
+CROSS_TOOLCHAIN_ROOT=${CROSS_TOOLCHAIN_ROOT:?CROSS_TOOLCHAIN_ROOT is required}
+CROSS_CC="$CROSS_TOOLCHAIN_ROOT/bin/$TARGET_TRIPLET-gcc"
+CROSS_CXX="$CROSS_TOOLCHAIN_ROOT/bin/$TARGET_TRIPLET-g++"
+CROSS_SYSROOT="$CROSS_TOOLCHAIN_ROOT/$TARGET_TRIPLET"
+[[ -x "$CROSS_CC" ]] || die "cross compiler not found: $CROSS_CC"
+[[ -x "$CROSS_CXX" ]] || die "cross C++ compiler not found: $CROSS_CXX"
+[[ -d "$CROSS_SYSROOT" ]] || die "cross sysroot not found: $CROSS_SYSROOT"
+
+# --build describes the machine running the build. The cross toolchain itself
+# is a musl x86_64 binary, so that is the build triple.
+BUILD_TRIPLET=${BUILD_TRIPLET:-x86_64-linux-musl}
 
 if [[ "$TOOLCHAIN_FLAVOR" == lto ]]; then
-  DEFAULT_BUILD_FLAGS='-O2'
+  OPT_FLAGS='-O2'
 else
-  DEFAULT_BUILD_FLAGS='-O2 -g -fno-lto'
+  OPT_FLAGS='-O2 -g -fno-lto'
 fi
-export CFLAGS="${CFLAGS:-$DEFAULT_BUILD_FLAGS}"
-export CXXFLAGS="${CXXFLAGS:-$DEFAULT_BUILD_FLAGS}"
-export CFLAGS_FOR_TARGET="${CFLAGS_FOR_TARGET:-$DEFAULT_BUILD_FLAGS}"
-export CXXFLAGS_FOR_TARGET="${CXXFLAGS_FOR_TARGET:-$DEFAULT_BUILD_FLAGS}"
-export BOOT_CFLAGS="${BOOT_CFLAGS:-$DEFAULT_BUILD_FLAGS}"
+
+# The native compiler has to be able to run on the target, so it is linked
+# against the target musl. gcc/binutils also need a handful of host libraries
+# at build time, which come from the cross toolchain prefix.
+export PATH="$CROSS_TOOLCHAIN_ROOT/bin:$PATH"
+export CC_FOR_BUILD="$CROSS_CC"
+export CXX_FOR_BUILD="$CROSS_CXX"
+
+CONFIGURE_COMMON=(
+  --build="$BUILD_TRIPLET"
+  --host="$TARGET_TRIPLET"
+  --target="$TARGET_TRIPLET"
+  --prefix=/
+  --disable-nls
+  --disable-werror
+)
+
+stage_binutils() {
+  local src="$MCM_ROOT/binutils-$BINUTILS_VERSION"
+  local obj="$BUILD_ROOT/obj_binutils"
+  local prefix="$BUILD_ROOT/stage-binutils"
+
+  [[ -d "$src" ]] || die "binutils source not found: $src"
+  rm -rf "$obj" "$prefix"
+  mkdir -p "$obj"
+
+  (
+    cd "$obj"
+    CC="$CROSS_CC" CXX="$CROSS_CXX" \
+    CFLAGS="$OPT_FLAGS" CXXFLAGS="$OPT_FLAGS" LDFLAGS='' \
+      "$src/configure" \
+        "${CONFIGURE_COMMON[@]}" \
+        --disable-multilib \
+        --disable-shared \
+        --enable-static \
+        --disable-gdb \
+        --disable-gdbserver \
+        --disable-gprof \
+        --disable-gas \
+        --enable-ld \
+        --disable-gold \
+        --enable-deterministic-archives \
+        --with-sysroot=/
+    make -j "$JOBS"
+    make -j "$JOBS" DESTDIR="$prefix" install
+  )
+
+  [[ -x "$prefix/bin/$TARGET_TRIPLET-as" ]] || die "native as was not built"
+  [[ -x "$prefix/bin/$TARGET_TRIPLET-ld" ]] || die "native ld was not built"
+  write_output binutils_prefix "$prefix"
+}
+
+stage_gcc() {
+  local src="$MCM_ROOT/gcc-$GCC_VERSION"
+  local obj="$BUILD_ROOT/obj_gcc"
+  local prefix="$BUILD_ROOT/stage-gcc"
+  local binutils_prefix="$BUILD_ROOT/stage-binutils"
+  local gcc_flags=()
+
+  [[ -d "$src" ]] || die "gcc source not found: $src"
+  [[ -x "$binutils_prefix/bin/$TARGET_TRIPLET-as" ]] \
+    || die "binutils stage must run before gcc"
+  rm -rf "$obj" "$prefix"
+  mkdir -p "$obj"
+
+  if [[ "$TOOLCHAIN_FLAVOR" == lto ]]; then
+    gcc_flags+=(--enable-lto)
+  else
+    gcc_flags+=(--disable-lto)
+  fi
+
+  (
+    cd "$obj"
+    # The freshly built native binutils must be found before the cross one so
+    # that gcc links against the target assembler/linker it just produced.
+    PATH="$binutils_prefix/bin:$PATH" \
+    CC="$CROSS_CC" CXX="$CROSS_CXX" \
+    CFLAGS="$OPT_FLAGS" CXXFLAGS="$OPT_FLAGS" \
+    CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
+    BOOT_CFLAGS="$OPT_FLAGS" \
+      "$src/configure" \
+        "${CONFIGURE_COMMON[@]}" \
+        --enable-languages=c,c++ \
+        --disable-bootstrap \
+        --disable-multilib \
+        --disable-shared \
+        --enable-static \
+        --disable-libquadmath \
+        --disable-decimal-float \
+        --disable-libitm \
+        --disable-libgomp \
+        --disable-libvtv \
+        --disable-libsanitizer \
+        --disable-libmudflap \
+        --disable-libmpx \
+        --disable-gnu-indirect-function \
+        --enable-initfini-array \
+        --enable-libstdcxx-time=rt \
+        --enable-checking=release \
+        --enable-tls \
+        --with-sysroot=/ \
+        --with-build-sysroot="$CROSS_SYSROOT" \
+        --with-native-system-header-dir=/include \
+        --with-gmp-include="$CROSS_SYSROOT/include" \
+        --with-gmp-lib="$CROSS_SYSROOT/lib" \
+        --with-mpfr-include="$CROSS_SYSROOT/include" \
+        --with-mpfr-lib="$CROSS_SYSROOT/lib" \
+        --with-mpc-include="$CROSS_SYSROOT/include" \
+        --with-mpc-lib="$CROSS_SYSROOT/lib" \
+        "${gcc_flags[@]}"
+    make -j "$JOBS" all-gcc
+    make -j "$JOBS" all-target-libgcc
+    make -j "$JOBS" DESTDIR="$prefix" install-gcc install-target-libgcc
+  )
+
+  [[ -x "$prefix/bin/$TARGET_TRIPLET-gcc" ]] || die "native gcc was not built"
+  write_output gcc_prefix "$prefix"
+}
+
+stage_finish() {
+  local src="$MCM_ROOT/gcc-$GCC_VERSION"
+  local obj="$BUILD_ROOT/obj_gcc"
+  local prefix="$BUILD_ROOT/stage-gcc"
+  local binutils_prefix="$BUILD_ROOT/stage-binutils"
+  local gcc_flags=()
+
+  [[ -x "$prefix/bin/$TARGET_TRIPLET-gcc" ]] \
+    || die "gcc stage must run before finish"
+  if [[ "$TOOLCHAIN_FLAVOR" == lto ]]; then
+    gcc_flags+=(--enable-lto)
+  else
+    gcc_flags+=(--disable-lto)
+  fi
+
+  (
+    cd "$obj"
+    PATH="$binutils_prefix/bin:$PATH" \
+    CC="$CROSS_CC" CXX="$CROSS_CXX" \
+    CFLAGS="$OPT_FLAGS" CXXFLAGS="$OPT_FLAGS" \
+    CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
+    BOOT_CFLAGS="$OPT_FLAGS" \
+      make -j "$JOBS" all-target-libstdc++-v3
+    make -j "$JOBS" DESTDIR="$prefix" install-target-libstdc++-v3
+  )
+
+  local install_prefix
+  install_prefix=$(native_install_prefix "$TARGET_TRIPLET")
+  rm -rf "$install_prefix"
+  mkdir -p "$install_prefix"
+  cp -a "$binutils_prefix/." "$install_prefix/"
+  cp -a "$prefix/." "$install_prefix/"
+
+  # A native toolchain is flat: bin/, lib/, include/, libexec/ and the target
+  # headers live directly under the prefix.
+  [[ -x "$install_prefix/bin/$TARGET_TRIPLET-gcc" ]] || die "final gcc missing"
+  [[ -x "$install_prefix/bin/$TARGET_TRIPLET-g++" ]] || die "final g++ missing"
+  [[ -x "$install_prefix/bin/$TARGET_TRIPLET-ld" ]] || die "final ld missing"
+
+  write_output install_prefix "$install_prefix"
+  echo "installed native $TARGET_TRIPLET $TOOLCHAIN_FLAVOR toolchain to $install_prefix"
+}
 
 case "$TOOLCHAIN_STAGE" in
-  bootstrap)
-    SOURCE_BUNDLE=${SOURCE_BUNDLE:?SOURCE_BUNDLE is required for bootstrap stage}
+  binutils)
+    SOURCE_BUNDLE=${SOURCE_BUNDLE:?SOURCE_BUNDLE is required for binutils stage}
     [[ -f "$SOURCE_BUNDLE" ]] || die "source bundle not found: $SOURCE_BUNDLE"
     rm -rf "$WORK_ROOT"
     mkdir -p "$WORK_ROOT"
     tar -I zstd -xf "$SOURCE_BUNDLE" -C "$WORK_ROOT"
-    cp "$TOOLCHAIN_CONFIG_DIR/config.mak" "$MCM_ROOT/config.mak"
-
-    make -C "$MCM_ROOT" TARGET="$TARGET_TRIPLET" NATIVE=1 extract_all
-    make -C "$MCM_ROOT" TARGET="$TARGET_TRIPLET" NATIVE=1 \
-      "build/$TARGET_TRIPLET/$TARGET_TRIPLET/Makefile" \
-      "build/$TARGET_TRIPLET/$TARGET_TRIPLET/config.mak"
-    run_stage_make -j "$JOBS" \
-      "obj_gcc/$TARGET_TRIPLET/libgcc/libgcc.a" \
-      obj_kernel_headers/.lc_built
-
-    [[ -f "$BUILD_ROOT/obj_gcc/gcc/xgcc" ]] || die "bootstrap xgcc was not built"
-    [[ -f "$BUILD_ROOT/obj_gcc/$TARGET_TRIPLET/libgcc/libgcc.a" ]] \
-      || die "bootstrap libgcc was not built"
-    [[ -f "$BUILD_ROOT/obj_sysroot/.lc_headers" ]] || die "musl headers were not installed"
-    [[ -f "$BUILD_ROOT/obj_kernel_headers/.lc_built" ]] || die "Linux headers were not built"
-    rm -rf "$MCM_ROOT/sources"
-    create_native_stage_archive "$TARGET_TRIPLET" bootstrap
+    # The source bundle ships tarballs under musl-cross-make/sources; unpack
+    # them in place so the configure paths above resolve.
+    (
+      cd "$MCM_ROOT"
+      for archive in sources/*.tar.*; do
+        [[ -f "$archive" ]] || continue
+        tar -xf "$archive" -C .
+      done
+    )
+    stage_binutils
+    create_native_stage_archive "$TARGET_TRIPLET" binutils
     ;;
 
-  musl)
-    INPUT_STAGE_ARCHIVE=${INPUT_STAGE_ARCHIVE:?INPUT_STAGE_ARCHIVE is required for musl stage}
+  gcc)
+    INPUT_STAGE_ARCHIVE=${INPUT_STAGE_ARCHIVE:?INPUT_STAGE_ARCHIVE is required for gcc stage}
     restore_native_stage_archive "$TARGET_TRIPLET" "$INPUT_STAGE_ARCHIVE"
-    run_stage_make -j "$JOBS" obj_sysroot/.lc_libs
-    [[ -f "$BUILD_ROOT/obj_sysroot/lib/libc.so" ]] || die "musl libc.so was not installed"
-    [[ -f "$BUILD_ROOT/obj_sysroot/lib/libc.a" ]] || die "musl libc.a was not installed"
-    create_native_stage_archive "$TARGET_TRIPLET" musl
+    stage_gcc
+    create_native_stage_archive "$TARGET_TRIPLET" gcc
     ;;
 
   finish)
     INPUT_STAGE_ARCHIVE=${INPUT_STAGE_ARCHIVE:?INPUT_STAGE_ARCHIVE is required for finish stage}
     restore_native_stage_archive "$TARGET_TRIPLET" "$INPUT_STAGE_ARCHIVE"
-    if [[ "$TOOLCHAIN_FLAVOR" == lto ]]; then
-      cp "$TOOLCHAIN_CONFIG_DIR/config-lto.mak" "$MCM_ROOT/config.mak"
-      rm -rf "$BUILD_ROOT/obj_gcc"
-    else
-      cp "$TOOLCHAIN_CONFIG_DIR/config.mak" "$MCM_ROOT/config.mak"
-    fi
-    run_stage_make -j "$JOBS" obj_gcc/.lc_built
-
-    INSTALL_PREFIX=$(native_install_prefix "$TARGET_TRIPLET")
-    rm -rf "$INSTALL_PREFIX"
-    run_stage_make -j "$JOBS" OUTPUT="$INSTALL_PREFIX" install
-
-    # A native toolchain installs into a flat prefix: bin/, lib/, include/.
-    [[ -x "$INSTALL_PREFIX/bin/$TARGET_TRIPLET-gcc" ]] || die "final gcc was not installed"
-    [[ -x "$INSTALL_PREFIX/bin/$TARGET_TRIPLET-g++" ]] || die "final g++ was not installed"
-    [[ -x "$INSTALL_PREFIX/bin/$TARGET_TRIPLET-ld" ]] || die "final ld was not installed"
-    [[ -d "$INSTALL_PREFIX/include" ]] || die "final sysroot headers were not installed"
-
-    write_output install_prefix "$INSTALL_PREFIX"
-    echo "installed native $TARGET_TRIPLET $TOOLCHAIN_FLAVOR toolchain to $INSTALL_PREFIX"
+    stage_finish
     ;;
 
   *)

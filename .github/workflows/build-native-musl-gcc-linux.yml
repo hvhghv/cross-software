@@ -57,6 +57,9 @@ permissions:
 env:
   TOOLCHAIN_RELEASE_ID: 15.1.0-musl1.2.6-linux5.8.5-r2
   TOOLCHAIN_RELEASE_TAG: v15.1.0-musl-gcc-native
+  # The cross toolchain from the regular musl-gcc release acts as the
+  # bootstrap compiler for the native builds.
+  CROSS_RELEASE_BASE: https://github.com/hvhghv/cross-software/releases/download/v15.1.0-musl-gcc
 
 jobs:
   validate:
@@ -102,11 +105,7 @@ jobs:
           grep -qx 'GCC_VER = 15.1.0' toolchains/musl-gcc/config.mak
           grep -qx 'MUSL_VER = 1.2.6' toolchains/musl-gcc/config.mak
           grep -qx 'LINUX_VER = 5.8.5' toolchains/musl-gcc/config.mak
-          grep -qx 'GCC_CONFIG += --disable-lto' toolchains/musl-gcc/config.mak
-          grep -qx 'GCC_VER = 15.1.0' toolchains/musl-gcc/config-lto.mak
-          grep -qx 'MUSL_VER = 1.2.6' toolchains/musl-gcc/config-lto.mak
-          grep -qx 'LINUX_VER = 5.8.5' toolchains/musl-gcc/config-lto.mak
-          grep -qx 'GCC_CONFIG += --enable-lto' toolchains/musl-gcc/config-lto.mak
+          grep -qx 'BINUTILS_VER = 2.44' toolchains/musl-gcc/config.mak
 
   prepare-sources:
     name: prepare / offline source bundle
@@ -141,16 +140,16 @@ jobs:
 
           case "$requested" in
             all)
-              matrix='{"include":[{"arch":"arm","target":"arm-linux-musleabi","qemu":"qemu-arm-static"},{"arch":"aarch64","target":"aarch64-linux-musl","qemu":"qemu-aarch64-static"},{"arch":"riscv64","target":"riscv64-linux-musl","qemu":"qemu-riscv64-static"}]}'
+              matrix='{"include":[{"arch":"arm","target":"arm-linux-musleabi","qemu":"qemu-arm-static","cross":"arm"},{"arch":"aarch64","target":"aarch64-linux-musl","qemu":"qemu-aarch64-static","cross":"aarch64"},{"arch":"riscv64","target":"riscv64-linux-musl","qemu":"qemu-riscv64-static","cross":"riscv64"}]}'
               ;;
             arm-linux-musleabi)
-              matrix='{"include":[{"arch":"arm","target":"arm-linux-musleabi","qemu":"qemu-arm-static"}]}'
+              matrix='{"include":[{"arch":"arm","target":"arm-linux-musleabi","qemu":"qemu-arm-static","cross":"arm"}]}'
               ;;
             aarch64-linux-musl)
-              matrix='{"include":[{"arch":"aarch64","target":"aarch64-linux-musl","qemu":"qemu-aarch64-static"}]}'
+              matrix='{"include":[{"arch":"aarch64","target":"aarch64-linux-musl","qemu":"qemu-aarch64-static","cross":"aarch64"}]}'
               ;;
             riscv64-linux-musl)
-              matrix='{"include":[{"arch":"riscv64","target":"riscv64-linux-musl","qemu":"qemu-riscv64-static"}]}'
+              matrix='{"include":[{"arch":"riscv64","target":"riscv64-linux-musl","qemu":"qemu-riscv64-static","cross":"riscv64"}]}'
               ;;
             *)
               echo "Unsupported requested target: $requested" >&2
@@ -181,10 +180,10 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  bootstrap-toolchain:
-    name: bootstrap / ${{ matrix.target }}
+  build-binutils:
+    name: binutils / ${{ matrix.target }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 360
+    timeout-minutes: 180
     needs: prepare-sources
     strategy:
       fail-fast: false
@@ -194,7 +193,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Install toolchain build dependencies
+      - name: Install build dependencies
         shell: bash
         run: |
           set -euo pipefail
@@ -210,38 +209,55 @@ jobs:
           QEMU_BIN: ${{ matrix.qemu }}
         run: bash scripts/register-qemu-binfmt.sh "$QEMU_BIN"
 
+      - name: Download cross toolchain
+        shell: bash
+        env:
+          CROSS_ASSET: musl-toolchain-${{ matrix.cross }}-lto-nodebug.tar.gz
+        run: |
+          set -euo pipefail
+          mkdir -p cross-toolchain
+          archive="$RUNNER_TEMP/$CROSS_ASSET"
+          curl -L --fail --retry 5 --retry-all-errors --connect-timeout 30 \
+            -o "$archive" "$CROSS_RELEASE_BASE/$CROSS_ASSET"
+          curl -L --fail --retry 5 --retry-all-errors --connect-timeout 30 \
+            -o "$RUNNER_TEMP/cross-SHA256SUMS" "$CROSS_RELEASE_BASE/SHA256SUMS"
+          ( cd "$RUNNER_TEMP" && grep -F " $CROSS_ASSET" cross-SHA256SUMS | sha256sum -c - )
+          tar -xzf "$archive" -C cross-toolchain --strip-components=1
+          ls -l cross-toolchain/bin/${{ matrix.target }}-gcc
+
       - name: Download source bundle
         uses: actions/download-artifact@v4
         with:
           name: native-musl-toolchain-source-bundle
           path: stage-input
 
-      - name: Build bootstrap GCC, libgcc, and headers
+      - name: Build native binutils
         id: stage
         shell: bash
         env:
           TARGET_TRIPLET: ${{ matrix.target }}
-          TOOLCHAIN_STAGE: bootstrap
+          TOOLCHAIN_STAGE: binutils
+          CROSS_TOOLCHAIN_ROOT: ${{ github.workspace }}/cross-toolchain
           SOURCE_BUNDLE: ${{ github.workspace }}/stage-input/musl-toolchain-sources-${{ env.TOOLCHAIN_RELEASE_ID }}.tar.zst
           JOBS: 2
         run: bash scripts/build-native-musl-toolchain-stage.sh
 
-      - name: Upload bootstrap stage
+      - name: Upload binutils stage
         uses: actions/upload-artifact@v4
         with:
-          name: native-musl-toolchain-bootstrap-${{ matrix.arch }}
+          name: native-musl-toolchain-binutils-${{ matrix.arch }}
           path: ${{ steps.stage.outputs.stage_archive }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
 
-  build-musl:
-    name: musl / ${{ matrix.target }}
+  build-gcc:
+    name: gcc / ${{ matrix.target }}
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     needs:
       - prepare-sources
-      - bootstrap-toolchain
+      - build-binutils
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare-sources.outputs.matrix) }}
@@ -250,7 +266,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Install toolchain build dependencies
+      - name: Install build dependencies
         shell: bash
         run: |
           set -euo pipefail
@@ -266,26 +282,42 @@ jobs:
           QEMU_BIN: ${{ matrix.qemu }}
         run: bash scripts/register-qemu-binfmt.sh "$QEMU_BIN"
 
-      - name: Download bootstrap stage
+      - name: Download cross toolchain
+        shell: bash
+        env:
+          CROSS_ASSET: musl-toolchain-${{ matrix.cross }}-lto-nodebug.tar.gz
+        run: |
+          set -euo pipefail
+          mkdir -p cross-toolchain
+          archive="$RUNNER_TEMP/$CROSS_ASSET"
+          curl -L --fail --retry 5 --retry-all-errors --connect-timeout 30 \
+            -o "$archive" "$CROSS_RELEASE_BASE/$CROSS_ASSET"
+          curl -L --fail --retry 5 --retry-all-errors --connect-timeout 30 \
+            -o "$RUNNER_TEMP/cross-SHA256SUMS" "$CROSS_RELEASE_BASE/SHA256SUMS"
+          ( cd "$RUNNER_TEMP" && grep -F " $CROSS_ASSET" cross-SHA256SUMS | sha256sum -c - )
+          tar -xzf "$archive" -C cross-toolchain --strip-components=1
+
+      - name: Download binutils stage
         uses: actions/download-artifact@v4
         with:
-          name: native-musl-toolchain-bootstrap-${{ matrix.arch }}
+          name: native-musl-toolchain-binutils-${{ matrix.arch }}
           path: stage-input
 
-      - name: Build and install musl in the build sysroot
+      - name: Build native gcc and libgcc
         id: stage
         shell: bash
         env:
           TARGET_TRIPLET: ${{ matrix.target }}
-          TOOLCHAIN_STAGE: musl
-          INPUT_STAGE_ARCHIVE: ${{ github.workspace }}/stage-input/bootstrap-native-${{ matrix.target }}.tar.zst
+          TOOLCHAIN_STAGE: gcc
+          CROSS_TOOLCHAIN_ROOT: ${{ github.workspace }}/cross-toolchain
+          INPUT_STAGE_ARCHIVE: ${{ github.workspace }}/stage-input/binutils-native-${{ matrix.target }}.tar.zst
           JOBS: 2
         run: bash scripts/build-native-musl-toolchain-stage.sh
 
-      - name: Upload musl stage
+      - name: Upload gcc stage
         uses: actions/upload-artifact@v4
         with:
-          name: native-musl-toolchain-musl-${{ matrix.arch }}
+          name: native-musl-toolchain-gcc-${{ matrix.arch }}
           path: ${{ steps.stage.outputs.stage_archive }}
           if-no-files-found: error
           compression-level: 0
@@ -297,7 +329,7 @@ jobs:
     timeout-minutes: 360
     needs:
       - prepare-sources
-      - build-musl
+      - build-gcc
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare-sources.outputs.finish_matrix) }}
@@ -322,20 +354,36 @@ jobs:
           QEMU_BIN: ${{ matrix.qemu }}
         run: bash scripts/register-qemu-binfmt.sh "$QEMU_BIN"
 
-      - name: Download musl stage
+      - name: Download cross toolchain
+        shell: bash
+        env:
+          CROSS_ASSET: musl-toolchain-${{ matrix.cross }}-lto-nodebug.tar.gz
+        run: |
+          set -euo pipefail
+          mkdir -p cross-toolchain
+          archive="$RUNNER_TEMP/$CROSS_ASSET"
+          curl -L --fail --retry 5 --retry-all-errors --connect-timeout 30 \
+            -o "$archive" "$CROSS_RELEASE_BASE/$CROSS_ASSET"
+          curl -L --fail --retry 5 --retry-all-errors --connect-timeout 30 \
+            -o "$RUNNER_TEMP/cross-SHA256SUMS" "$CROSS_RELEASE_BASE/SHA256SUMS"
+          ( cd "$RUNNER_TEMP" && grep -F " $CROSS_ASSET" cross-SHA256SUMS | sha256sum -c - )
+          tar -xzf "$archive" -C cross-toolchain --strip-components=1
+
+      - name: Download gcc stage
         uses: actions/download-artifact@v4
         with:
-          name: native-musl-toolchain-musl-${{ matrix.arch }}
+          name: native-musl-toolchain-gcc-${{ matrix.arch }}
           path: stage-input
 
-      - name: Finish and install native GCC toolchain
+      - name: Build and install native libstdc++
         id: build
         shell: bash
         env:
           TARGET_TRIPLET: ${{ matrix.target }}
           TOOLCHAIN_FLAVOR: ${{ matrix.flavor }}
           TOOLCHAIN_STAGE: finish
-          INPUT_STAGE_ARCHIVE: ${{ github.workspace }}/stage-input/musl-native-${{ matrix.target }}.tar.zst
+          CROSS_TOOLCHAIN_ROOT: ${{ github.workspace }}/cross-toolchain
+          INPUT_STAGE_ARCHIVE: ${{ github.workspace }}/stage-input/gcc-native-${{ matrix.target }}.tar.zst
           JOBS: 2
         run: bash scripts/build-native-musl-toolchain-stage.sh
 
