@@ -73,8 +73,23 @@ DROPBEAR_CFLAGS=${DROPBEAR_CFLAGS:-$COMMON_CFLAGS}
 DROPBEAR_LDFLAGS=${DROPBEAR_LDFLAGS:-}
 CONFIGURE_STATIC_FLAG=()
 
+# dropbear's configure enables hardened build flags by default. For dynamic
+# builds that means -fPIE/-pie plus "-Wl,-z,now -Wl,-z,relro". BIND_NOW forces
+# the musl dynamic loader to resolve every symbol during start-up, and on
+# trimmed-down kernels (no PT_GNU_RELRO mprotect handling) the loader faults
+# before main() ever runs: SIGSEGV with no output at all. bash, busybox and
+# gdb do not add these flags, which is why only dropbear crashed.
+#
+# Dynamic builds therefore disable the automatic hardening and re-add only the
+# flags that do not depend on loader/kernel RELRO behaviour. Static builds keep
+# dropbear's defaults: configure skips the whole block when STATIC=1.
+CONFIGURE_HARDEN_FLAG=()
 if [[ "$LINKAGE" == static ]]; then
   CONFIGURE_STATIC_FLAG=(--enable-static)
+else
+  CONFIGURE_HARDEN_FLAG=(--disable-harden)
+  DROPBEAR_CFLAGS="$DROPBEAR_CFLAGS -fstack-protector-strong -D_FORTIFY_SOURCE=2"
+  DROPBEAR_LDFLAGS="$DROPBEAR_LDFLAGS -no-pie -Wl,-z,relro"
 fi
 
 cat > "$DROPBEAR_SRC/localoptions.h" <<'EOF'
@@ -106,6 +121,7 @@ echo "programs=$DROPBEAR_PROGRAMS"
     --host="$TARGET_TRIPLET" \
     --prefix="$INSTALL_PREFIX" \
     --disable-zlib \
+    "${CONFIGURE_HARDEN_FLAG[@]}" \
     "${CONFIGURE_STATIC_FLAG[@]}"
 
   make -j "$JOBS" PROGRAMS="$DROPBEAR_PROGRAMS" SCPPROGRESS=1
@@ -124,6 +140,23 @@ SCP_BIN="$INSTALL_PREFIX/bin/scp"
 [[ -x "$DROPBEARCONVERT_BIN" ]] || die "dropbearconvert was not installed"
 [[ -x "$SCP_BIN" ]] || die "scp was not installed"
 
+# Guard against a silent regression back to PIE + BIND_NOW, which crashes
+# before main() on kernels without PT_GNU_RELRO handling.
+if [[ "$LINKAGE" == dynamic ]] && command -v readelf >/dev/null 2>&1; then
+  for binary in \
+    "$DROPBEAR_BIN" "$DBCLIENT_BIN" "$DROPBEARKEY_BIN" \
+    "$DROPBEARCONVERT_BIN" "$SCP_BIN"
+  do
+    elf_type=$(readelf -h "$binary" | sed -n 's/.*Type: *\([A-Za-z_]*\).*/\1/p')
+    [[ "$elf_type" == EXEC ]] \
+      || die "expected non-PIE ET_EXEC for $binary, got: $elf_type"
+    if readelf -d "$binary" | grep -q 'BIND_NOW'; then
+      die "unexpected BIND_NOW (DF_BIND_NOW/DF_1_NOW) in $binary"
+    fi
+  done
+  echo "verified dynamic binaries are non-PIE without BIND_NOW"
+fi
+
 if [[ "${STRIP_BINARIES:-1}" == "1" ]]; then
   "$STRIP" "$DROPBEAR_BIN" "$DBCLIENT_BIN" "$DROPBEARKEY_BIN" "$DROPBEARCONVERT_BIN" "$SCP_BIN" || true
 fi
@@ -138,6 +171,9 @@ build=$BUILD_TRIPLET
 binaries=dropbear dbclient dropbearkey dropbearconvert scp
 scp_ssh_program=dbclient
 zlib=disabled
+cflags=$DROPBEAR_CFLAGS
+ldflags=$DROPBEAR_LDFLAGS
+harden=$([[ "$LINKAGE" == static ]] && echo dropbear-default || echo manual-no-pie)
 EOF
 
 write_output install_prefix "$INSTALL_PREFIX"
