@@ -1,30 +1,30 @@
-*** src/control.c	Mon Dec 15 00:00:00 2025
+*** src/control.c.orig	Mon Dec 15 00:00:00 2025
 --- src/control.c	Mon Dec 15 00:00:00 2025
 ***************
 *** 380,390 ****
-  	struct fd_list *l;
-  	size_t cnt;
-  #ifdef PRIVSEP
-  	struct fd_list *n;
-  	unsigned int id;
-  #endif
-  
-  	l = control_find(ctx, fd);
-  	if (l != NULL) {
-  		l->flags = flags;
-  		return l;
-  	}
+ 	struct fd_list *l;
+ 	size_t cnt;
+ #ifdef PRIVSEP
+ 	struct fd_list *n;
+ 	unsigned int id;
+ #endif
+ 
+ 	l = control_find(ctx, fd);
+ 	if (l != NULL) {
+ 		l->flags = flags;
+ 		return l;
+ 	}
 --- 380,390 ----
-  	struct fd_list *l;
-  	size_t cnt;
+ 	struct fd_list *l;
+ 	size_t cnt;
 +	struct fd_list *n;
-  #ifdef PRIVSEP
+ #ifdef PRIVSEP
 -	struct fd_list *n;
-  	unsigned int id;
-  #endif
-  
-  	l = control_find(ctx, fd);
-  	if (l != NULL) {
-  		l->flags = flags;
-  		return l;
-  	}
+ 	unsigned int id;
+ #endif
+ 
+ 	l = control_find(ctx, fd);
+ 	if (l != NULL) {
+ 		l->flags = flags;
+ 		return l;
+ 	}
