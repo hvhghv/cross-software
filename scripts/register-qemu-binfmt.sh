@@ -88,3 +88,28 @@ fi
 
 echo "$BINFMT_NAME is enabled"
 cat "$REGISTRATION"
+
+# Target binaries that are dynamically linked against musl resolve their
+# interpreter from an absolute path (/lib/ld-musl-<arch>.so.1). During a native
+# toolchain build binutils and gcc run freshly built target tools, so that
+# loader has to exist on the build machine. Install it from the cross sysroot
+# when the caller provides one.
+if [[ -n "${QEMU_SYSROOT:-}" ]]; then
+  loader=$(find "$QEMU_SYSROOT/lib" -maxdepth 1 -name 'ld-musl-*.so.1' -print -quit 2>/dev/null || true)
+  if [[ -n "$loader" ]]; then
+    loader_name=$(basename "$loader")
+    target_path="/lib/$loader_name"
+    if [[ ! -e "$target_path" ]]; then
+      sudo mkdir -p /lib
+      # Copy the real libc.so and point the loader name at it, matching how the
+      # packaged toolchain lays it out.
+      sudo cp -L "$loader" "/lib/libc.so"
+      sudo ln -sfn libc.so "$target_path"
+      echo "installed $target_path -> libc.so from $loader"
+    else
+      echo "$target_path already present"
+    fi
+  else
+    echo "warning: no ld-musl-*.so.1 found in $QEMU_SYSROOT/lib" >&2
+  fi
+fi

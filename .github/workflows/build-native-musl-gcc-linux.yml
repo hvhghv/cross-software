@@ -203,12 +203,6 @@ jobs:
             gettext libtool patch python3 qemu-user-static rsync texinfo \
             xz-utils zstd
 
-      - name: Register QEMU user-mode emulation for ${{ matrix.target }}
-        shell: bash
-        env:
-          QEMU_BIN: ${{ matrix.qemu }}
-        run: bash scripts/register-qemu-binfmt.sh "$QEMU_BIN"
-
       - name: Download cross toolchain
         shell: bash
         env:
@@ -224,6 +218,13 @@ jobs:
           ( cd "$RUNNER_TEMP" && grep -F " $CROSS_ASSET" cross-SHA256SUMS | sha256sum -c - )
           tar -xzf "$archive" -C cross-toolchain --strip-components=1
           ls -l cross-toolchain/bin/${{ matrix.target }}-gcc
+
+      - name: Register QEMU user-mode emulation for ${{ matrix.target }}
+        shell: bash
+        env:
+          QEMU_BIN: ${{ matrix.qemu }}
+          QEMU_SYSROOT: ${{ github.workspace }}/cross-toolchain/${{ matrix.target }}
+        run: bash scripts/register-qemu-binfmt.sh "$QEMU_BIN"
 
       - name: Download source bundle
         uses: actions/download-artifact@v4
@@ -276,12 +277,6 @@ jobs:
             gettext libtool patch python3 qemu-user-static rsync texinfo \
             xz-utils zstd
 
-      - name: Register QEMU user-mode emulation for ${{ matrix.target }}
-        shell: bash
-        env:
-          QEMU_BIN: ${{ matrix.qemu }}
-        run: bash scripts/register-qemu-binfmt.sh "$QEMU_BIN"
-
       - name: Download cross toolchain
         shell: bash
         env:
@@ -296,6 +291,13 @@ jobs:
             -o "$RUNNER_TEMP/cross-SHA256SUMS" "$CROSS_RELEASE_BASE/SHA256SUMS"
           ( cd "$RUNNER_TEMP" && grep -F " $CROSS_ASSET" cross-SHA256SUMS | sha256sum -c - )
           tar -xzf "$archive" -C cross-toolchain --strip-components=1
+
+      - name: Register QEMU user-mode emulation for ${{ matrix.target }}
+        shell: bash
+        env:
+          QEMU_BIN: ${{ matrix.qemu }}
+          QEMU_SYSROOT: ${{ github.workspace }}/cross-toolchain/${{ matrix.target }}
+        run: bash scripts/register-qemu-binfmt.sh "$QEMU_BIN"
 
       - name: Download binutils stage
         uses: actions/download-artifact@v4
@@ -348,12 +350,6 @@ jobs:
             gettext libtool patch python3 qemu-user-static rsync texinfo \
             tree xz-utils zstd
 
-      - name: Register QEMU user-mode emulation for ${{ matrix.target }}
-        shell: bash
-        env:
-          QEMU_BIN: ${{ matrix.qemu }}
-        run: bash scripts/register-qemu-binfmt.sh "$QEMU_BIN"
-
       - name: Download cross toolchain
         shell: bash
         env:
@@ -368,6 +364,13 @@ jobs:
             -o "$RUNNER_TEMP/cross-SHA256SUMS" "$CROSS_RELEASE_BASE/SHA256SUMS"
           ( cd "$RUNNER_TEMP" && grep -F " $CROSS_ASSET" cross-SHA256SUMS | sha256sum -c - )
           tar -xzf "$archive" -C cross-toolchain --strip-components=1
+
+      - name: Register QEMU user-mode emulation for ${{ matrix.target }}
+        shell: bash
+        env:
+          QEMU_BIN: ${{ matrix.qemu }}
+          QEMU_SYSROOT: ${{ github.workspace }}/cross-toolchain/${{ matrix.target }}
+        run: bash scripts/register-qemu-binfmt.sh "$QEMU_BIN"
 
       - name: Download gcc stage
         uses: actions/download-artifact@v4
