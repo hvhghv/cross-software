@@ -75,6 +75,12 @@ CONFIGURE_STATIC_FLAG=()
 # haveged only needs the daemon itself. The test/benchmark helpers (nistest,
 # enttest, olt) pull in extra code and are useless on a target board, so they
 # stay disabled to keep the build small and fast.
+#
+# haveged links against libhavege.la, which libtool builds. LDFLAGS=-static
+# alone does not make the result static: libtool still prefers the shared
+# libhavege unless --disable-shared is passed, and the daemon then keeps a
+# /lib/ld-musl-*.so.1 interpreter. Disabling shared libraries is what actually
+# produces a static binary.
 if [[ "$LINKAGE" == static ]]; then
   CONFIGURE_STATIC_FLAG=(--enable-static --disable-shared)
   HAVEGED_LDFLAGS="$HAVEGED_LDFLAGS -static"
@@ -117,16 +123,28 @@ echo "jobs=$JOBS"
 HAVEGED_BIN="$INSTALL_PREFIX/sbin/haveged"
 [[ -x "$HAVEGED_BIN" ]] || die "haveged was not installed"
 
-# Guard against a silent regression back to full RELRO, which faults in musl's
-# do_relocs before main() on kernels that map r-x segments read-only.
-if [[ "$LINKAGE" == dynamic ]] && command -v readelf >/dev/null 2>&1; then
+# Guard the linkage the caller asked for. libtool silently keeps the shared
+# libhavege when it is available, which produces a dynamically linked binary
+# even though -static was requested.
+if command -v readelf >/dev/null 2>&1; then
   elf_type=$(readelf -h "$HAVEGED_BIN" | sed -n 's/.*Type: *\([A-Za-z_]*\).*/\1/p')
-  [[ "$elf_type" == DYN ]] \
-    || die "expected PIE ET_DYN for $HAVEGED_BIN, got: $elf_type"
-  if readelf -d "$HAVEGED_BIN" | grep -q 'BIND_NOW'; then
-    die "unexpected BIND_NOW (DF_BIND_NOW/DF_1_NOW) in $HAVEGED_BIN"
+  interp=$(readelf -l "$HAVEGED_BIN" 2>/dev/null \
+    | sed -n 's|.*program interpreter: \([^]]*\)\].*|\1|p' | head -n 1)
+  if [[ "$LINKAGE" == static ]]; then
+    [[ -z "$interp" ]] \
+      || die "static build still has an interpreter: $interp"
+    echo "verified static binary has no interpreter"
+  else
+    # musl's dynamic loader only accepts ET_DYN executables, and full RELRO
+    # (BIND_NOW) faults in do_relocs before main() on kernels that map r-x
+    # segments read-only.
+    [[ "$elf_type" == DYN ]] \
+      || die "expected PIE ET_DYN for $HAVEGED_BIN, got: $elf_type"
+    if readelf -d "$HAVEGED_BIN" | grep -q 'BIND_NOW'; then
+      die "unexpected BIND_NOW (DF_BIND_NOW/DF_1_NOW) in $HAVEGED_BIN"
+    fi
+    echo "verified dynamic binary is PIE without BIND_NOW"
   fi
-  echo "verified dynamic binary is PIE without BIND_NOW"
 fi
 
 if [[ "${STRIP_BINARIES:-1}" == "1" ]]; then
