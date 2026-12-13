@@ -31,6 +31,7 @@ on:
       - 'archive/musl-cross-make-227df8b99103f9c59f6570babf892978e293082f.tar.gz'
       - 'scripts/*native-musl-toolchain*.sh'
       - 'scripts/musl-toolchain-common.sh'
+      - 'scripts/register-qemu-binfmt.sh'
       - 'scripts/test-musl-toolchain.sh'
       - 'toolchains/musl-gcc/**'
   pull_request:
@@ -46,6 +47,7 @@ on:
       - 'archive/musl-cross-make-227df8b99103f9c59f6570babf892978e293082f.tar.gz'
       - 'scripts/*native-musl-toolchain*.sh'
       - 'scripts/musl-toolchain-common.sh'
+      - 'scripts/register-qemu-binfmt.sh'
       - 'scripts/test-musl-toolchain.sh'
       - 'toolchains/musl-gcc/**'
 
@@ -93,6 +95,7 @@ jobs:
         run: |
           set -euo pipefail
           bash -n scripts/musl-toolchain-common.sh
+          bash -n scripts/register-qemu-binfmt.sh
           bash -n scripts/build-native-musl-toolchain-stage.sh
           bash -n scripts/package-native-musl-toolchain.sh
           bash -n scripts/test-musl-toolchain.sh
@@ -203,19 +206,9 @@ jobs:
 
       - name: Register QEMU user-mode emulation for ${{ matrix.target }}
         shell: bash
-        run: |
-          set -euo pipefail
-          # binfmt_misc makes the target ELF binaries that the build has to run
-          # (cc1, as, ld, ...) executable directly on the x86_64 host.
-          sudo mkdir -p /proc/sys/fs/binfmt_misc
-          if ! mountpoint -q /proc/sys/fs/binfmt_misc; then
-            sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
-          fi
-          "${{ matrix.qemu }}" --version
-          ls -l /proc/sys/fs/binfmt_misc/ | grep -F "${{ matrix.qemu }}" || {
-            echo "QEMU binfmt handler for ${{ matrix.qemu }} is not registered" >&2
-            exit 1
-          }
+        env:
+          QEMU_BIN: ${{ matrix.qemu }}
+        run: bash scripts/register-qemu-binfmt.sh "$QEMU_BIN"
 
       - name: Download source bundle
         uses: actions/download-artifact@v4
@@ -269,17 +262,9 @@ jobs:
 
       - name: Register QEMU user-mode emulation for ${{ matrix.target }}
         shell: bash
-        run: |
-          set -euo pipefail
-          sudo mkdir -p /proc/sys/fs/binfmt_misc
-          if ! mountpoint -q /proc/sys/fs/binfmt_misc; then
-            sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
-          fi
-          "${{ matrix.qemu }}" --version
-          ls -l /proc/sys/fs/binfmt_misc/ | grep -F "${{ matrix.qemu }}" || {
-            echo "QEMU binfmt handler for ${{ matrix.qemu }} is not registered" >&2
-            exit 1
-          }
+        env:
+          QEMU_BIN: ${{ matrix.qemu }}
+        run: bash scripts/register-qemu-binfmt.sh "$QEMU_BIN"
 
       - name: Download bootstrap stage
         uses: actions/download-artifact@v4
@@ -333,17 +318,9 @@ jobs:
 
       - name: Register QEMU user-mode emulation for ${{ matrix.target }}
         shell: bash
-        run: |
-          set -euo pipefail
-          sudo mkdir -p /proc/sys/fs/binfmt_misc
-          if ! mountpoint -q /proc/sys/fs/binfmt_misc; then
-            sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
-          fi
-          "${{ matrix.qemu }}" --version
-          ls -l /proc/sys/fs/binfmt_misc/ | grep -F "${{ matrix.qemu }}" || {
-            echo "QEMU binfmt handler for ${{ matrix.qemu }} is not registered" >&2
-            exit 1
-          }
+        env:
+          QEMU_BIN: ${{ matrix.qemu }}
+        run: bash scripts/register-qemu-binfmt.sh "$QEMU_BIN"
 
       - name: Download musl stage
         uses: actions/download-artifact@v4
