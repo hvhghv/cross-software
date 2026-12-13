@@ -162,3 +162,16 @@ DTC workflow 可通过 `workflow_dispatch` 手动触发；只有 `v*-dtc` tag �
 static 版本无任何运行时依赖，推荐用于嵌入式 initramfs 或独立工具；dynamic 版本需要对应架构的 musl loader 和 libc。DTC 编译时禁用 Python bindings 和 YAML 支持，保持最小依赖。
 
 设备树源文件（`.dts`）是人类可读的文本格式，描述硬件拓扑、寄存器地址、中断、时钟等信息。`dtc` 将其编译为二进制 `.dtb`（Device Tree Blob），供 bootloader 传递给 Linux 内核。`fdtoverlay` 支持在基础设备树上叠加修改（overlay/fragment），无需重新编译完整设备树，常用于启用/禁用外设或调整参数。发布 tag 为 `v1.7.2-dtc`。
+## DHCPCD (DHCP Client Daemon)
+
+dhcpcd workflow 可通过 `workflow_dispatch` 手动触发；只有 `v*-dhcpcd` tag 会创建 GitHub Release。
+
+每个目标生成 static 和 dynamic 两种 `dhcpcd-<版本>-<目标平台>-<static|dynamic>.tar.gz`，包含：
+
+- `/usr/sbin/dhcpcd`：DHCP 客户端守护进程
+- `/usr/libexec/dhcpcd-hooks/`：dhcpcd 钩子脚本（网络事件处理）
+- `/etc/dhcpcd.conf`：dhcpcd 配置文件
+
+static 版本无任何运行时依赖，推荐用于嵌入式环境；dynamic 版本需要对应架构的 musl loader 和 libc。dhcpcd 编译时禁用 privilege separation 和 SECCOMP，保持最小依赖，适合嵌入式部署。
+
+发布 tag 为 `v10.5.0-dhcpcd`。
