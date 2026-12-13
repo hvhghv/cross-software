@@ -74,17 +74,24 @@ DROPBEAR_LDFLAGS=${DROPBEAR_LDFLAGS:-}
 CONFIGURE_STATIC_FLAG=()
 
 # dropbear's configure enables hardened build flags by default. For dynamic
-# builds that means -fPIE/-pie plus "-Wl,-z,now -Wl,-z,relro". BIND_NOW forces
-# the musl dynamic loader to resolve every symbol during start-up, and on
-# trimmed-down kernels (no PT_GNU_RELRO mprotect handling) the loader faults
-# before main() ever runs: SIGSEGV with no output at all. bash, busybox and
-# gdb do not add these flags, which is why only dropbear crashed.
+# builds that means -fPIE/-pie plus "-Wl,-z,now -Wl,-z,relro". The latter two
+# are full RELRO: -z relro moves .data.rel.ro into the read-only segment and
+# -z now makes sure every relocation is applied at start-up.
 #
-# PIE itself must stay: musl's dynamic loader only accepts ET_DYN executables
-# and rejects ET_EXEC with "Not a valid dynamic program". So dynamic builds
-# disable dropbear's automatic hardening and re-add everything except BIND_NOW.
-# Static builds keep dropbear's defaults: configure skips the block when
-# STATIC=1.
+# The crash is not in BIND_NOW symbol resolution but in musl's _dlstart:
+# do_relocs applies R_ARM_RELATIVE relocations and the targets now live in the
+# read-only (r-x) segment, so the store faults before main() ever runs. glibc's
+# ld.so mprotects RELRO pages itself; musl's _dlstart does not, so full RELRO
+# has no compatible handling there. Plain PIE is fine because its
+# .data.rel.ro stays writable.
+#
+# bash, busybox and gdb never add these flags, which is why only dropbear
+# crashed.
+#
+# Dynamic builds therefore disable dropbear's automatic hardening and re-add
+# everything except the full-RELRO pair. PIE is kept: it is an independent
+# hardening feature unrelated to this crash. Static builds keep dropbear's
+# defaults: configure skips the block when STATIC=1.
 CONFIGURE_HARDEN_FLAG=()
 if [[ "$LINKAGE" == static ]]; then
   CONFIGURE_STATIC_FLAG=(--enable-static)
@@ -142,10 +149,9 @@ SCP_BIN="$INSTALL_PREFIX/bin/scp"
 [[ -x "$DROPBEARCONVERT_BIN" ]] || die "dropbearconvert was not installed"
 [[ -x "$SCP_BIN" ]] || die "scp was not installed"
 
-# Guard against a silent regression back to BIND_NOW, which crashes before
-# main() on kernels without PT_GNU_RELRO handling. Dynamic binaries must stay
-# PIE (ET_DYN): musl's loader refuses ET_EXEC with "Not a valid dynamic
-# program".
+# Guard against a silent regression back to full RELRO, which faults in
+# musl's do_relocs before main() on kernels that map r-x segments read-only.
+# Dynamic binaries stay PIE (ET_DYN) so the hardening we kept is visible.
 if [[ "$LINKAGE" == dynamic ]] && command -v readelf >/dev/null 2>&1; then
   for binary in \
     "$DROPBEAR_BIN" "$DBCLIENT_BIN" "$DROPBEARKEY_BIN" \

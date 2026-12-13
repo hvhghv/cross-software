@@ -130,16 +130,20 @@ Dropbear 的可选 `/etc` overlay 位于 `etc/dropbear/`，包含 `init.d/S95dro
 
 ### Dropbear dynamic 构建的加固标志
 
-Dropbear 的 `configure` 默认开启 hardened build flags（`hardenbuild=1`）。在非 static 构建下，它会自动追加 `-fPIE`、`-pie` 以及 `-Wl,-z,now -Wl,-z,relro`。其中 `-z now`（BIND_NOW）要求动态加载器在启动阶段解析全部符号；在裁剪掉 `PT_GNU_RELRO` 处理的内核上，musl 动态加载器会在 `main()` 执行前就发生段错误，表现为**启动即 SIGSEGV 且无任何输出**。bash、busybox、gdb 的构建脚本不主动添加这些标志，因此只有 Dropbear 受影响。
+Dropbear 的 `configure` 默认开启 hardened build flags（`hardenbuild=1`）。在非 static 构建下，它会自动追加 `-fPIE`、`-pie` 以及 `-Wl,-z,now -Wl,-z,relro`。后两者合起来就是 full RELRO：`-z relro` 把 `.data.rel.ro` 并入只读段，`-z now` 保证重定位在启动时全部完成，两者缺一不可，所以看到 `BIND_NOW` 基本就能确定是 full RELRO。
 
-修复方式：dynamic 构建传入 `--disable-harden`，并手动加回不依赖加载器/内核 RELRO 行为的加固项：
+崩溃并不发生在 `BIND_NOW` 的符号解析（`_dl_fixup`）里，而是在 musl 的 `_dlstart` 阶段：`do_relocs` 处理 `R_ARM_RELATIVE` 时，重定位目标落在 full RELRO 放进只读代码段（`r-x`）的 `.data.rel.ro` 上，`str` 写入触发 SIGSEGV，此时 `main()` 尚未执行，因此**启动即崩溃且无任何输出**。
+
+需要澄清的是，标准 Linux 内核本来就不处理 `PT_GNU_RELRO`——RELRO 是动态链接器的职责，内核只按 `p_flags` 映射段。glibc 的 `ld.so` 会主动 `mprotect` 收紧 RELRO 页，而 musl 的 `_dlstart` 不做 mprotect，因此 full RELRO 下 musl 没有兼容处理。普通 PIE 不受影响，因为它的 `.data.rel.ro` 位于可写段；只有 full RELRO 会把它挪进只读段。bash、busybox、gdb 的构建脚本不主动添加这些标志，产物既不是 full RELRO 也没有 `BIND_NOW`，因此只有 Dropbear 受影响。
+
+修复方式：dynamic 构建传入 `--disable-harden`，并手动加回不依赖 full RELRO 的加固项：
 
 ```text
-CFLAGS  += -fstack-protector-strong -D_FORTIFY_SOURCE=2
-LDFLAGS += -no-pie -Wl,-z,relro
+CFLAGS  += -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE
+LDFLAGS += -pie -Wl,-z,relro
 ```
 
-static 构建保持 Dropbear 默认值（`STATIC=1` 时 configure 会跳过整个加固块）。构建脚本在打包前会用 `readelf` 校验 dynamic 产物为 `ET_EXEC` 且不含 `BIND_NOW`，防止回归。相关标志与判定结果记录在包内 `BUILD_INFO.txt` 的 `cflags`、`ldflags`、`harden` 字段中。
+static 构建保持 Dropbear 默认值（`STATIC=1` 时 configure 会跳过整个加固块）。构建脚本在打包前会用 `readelf` 校验 dynamic 产物为 PIE（`ET_DYN`）且不含 `BIND_NOW`，防止回归。保留 PIE 是因为它是独立的加固项且与本次崩溃无关，去掉只会造成净损失。相关标志与判定结果记录在包内 `BUILD_INFO.txt` 的 `cflags`、`ldflags`、`harden` 字段中。
 
 wpa_supplicant workflow 可通过 `workflow_dispatch` 手动触发；只有 `v2.12-wpa_supplicant` tag 会创建 GitHub Release。每个目标同时生成 dynamic 和 static 两种 `wpa_supplicant-2.12-<目标平台>-<dynamic|static>.tar.gz`，包内包含：
 
