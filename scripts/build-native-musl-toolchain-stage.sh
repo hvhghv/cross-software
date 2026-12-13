@@ -115,7 +115,7 @@ stage_binutils() {
         --disable-gdb \
         --disable-gdbserver \
         --disable-gprof \
-        --disable-gas \
+        --enable-gas \
         --enable-ld \
         --disable-gold \
         --enable-deterministic-archives \
@@ -125,13 +125,29 @@ stage_binutils() {
   )
 
   # binutils installs unprefixed tools into bin/ and the target-prefixed ones
-  # (as, ld, nm, ...) into <target>/bin/.
-  [[ -x "$prefix/bin/$TARGET_TRIPLET-as" ]] \
-    || [[ -x "$prefix/$TARGET_TRIPLET/bin/as" ]] \
-    || die "native as was not built"
-  [[ -x "$prefix/bin/$TARGET_TRIPLET-ld" ]] \
-    || [[ -x "$prefix/$TARGET_TRIPLET/bin/ld" ]] \
-    || die "native ld was not built"
+  # (as, ld, nm, ...) into <target>/bin/. Accept either layout.
+  local found_as='' found_ld=''
+  for candidate in \
+    "$prefix/bin/$TARGET_TRIPLET-as" \
+    "$prefix/$TARGET_TRIPLET/bin/as"
+  do
+    [[ -x "$candidate" ]] && { found_as=$candidate; break; }
+  done
+  for candidate in \
+    "$prefix/bin/$TARGET_TRIPLET-ld" \
+    "$prefix/$TARGET_TRIPLET/bin/ld"
+  do
+    [[ -x "$candidate" ]] && { found_ld=$candidate; break; }
+  done
+
+  if [[ -z "$found_as" || -z "$found_ld" ]]; then
+    echo "binutils stage contents:" >&2
+    find "$prefix" -maxdepth 3 -type f -name 'as' -o -maxdepth 3 -type f -name 'ld' >&2 || true
+    ls -R "$prefix/bin" >&2 || true
+    ls -R "$prefix/$TARGET_TRIPLET/bin" >&2 || true
+    die "native as/ld were not built (as=${found_as:-missing} ld=${found_ld:-missing})"
+  fi
+  echo "native binutils: as=$found_as ld=$found_ld"
   write_output binutils_prefix "$prefix"
 }
 
