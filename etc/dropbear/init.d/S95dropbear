@@ -232,7 +232,14 @@ start_dropbear() {
     return 1
   }
 
+  # /run and /var/log must be writable before anything else happens. When rcS
+  # runs without S00mount having mounted them, mkdir would silently create
+  # plain directories on the read-only rootfs and the pidfile/host keys would
+  # land in the wrong place, so fail loudly instead.
   mkdir -p /run /var/log || return 1
+  if ! grep -qs ' /run ' /proc/mounts; then
+    echo "warning: /run is not a mountpoint; dropbear state will not survive a reboot" >&2
+  fi
   parse_config || return 1
 
   if [ -s "$pidfile" ]; then
