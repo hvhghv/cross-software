@@ -164,10 +164,13 @@ static 构建保持 Dropbear 默认值（`STATIC=1` 时 configure 会跳过整�
 `build haveged linux musl` workflow（`.github/workflows/build-haveged-linux-musl.yml`）为四个目标各生成 dynamic 和 static 两种 `haveged-1.9.27-<目标平台>-<dynamic|static>.tar.gz`，包内包含：
 
 - `sbin/haveged`
+- `etc/init.d/S10haveged`
 
-构建时关闭了 `nistest`、`enttest`、`olt`、`diagnostic`，只保留守护进程本体，产物更小、构建更快。dynamic 构建沿用与 Dropbear 相同的 PIE + 部分 RELRO 策略（`-fPIE -pie -Wl,-z,relro`，不含 `-z now`），并在打包前用 `readelf` 校验 `ET_DYN` 且无 `BIND_NOW`。
+构建时关闭了 `nistest`、`enttest`、`olt`、`diagnostic`，只保留守护进程本体，产物更小、构建更快。dynamic 构建沿用与 Dropbear 相同的 PIE + 部分 RELRO 策略（`-fPIE -pie -Wl,-z,relro`，不含 `-z now`），并在打包前用 `readelf` 校验 `ET_DYN` 且无 `BIND_NOW`；static 构建用 `--disable-shared` 强制 libtool 使用静态库，并校验产物没有 `PT_INTERP`。
 
-对应的 `/etc` overlay 位于 `etc/haveged/`，包含 `init.d/S10haveged`。编号 `S10` 让它在 `rcS` 中早于 `S95dropbear` 启动，脚本会在启动后轮询 `/proc/sys/kernel/random/entropy_avail`，等熵池达到 256 位再返回，确保后续 host key 生成不会阻塞。支持 `start`、`stop`、`restart`、`status`，可用 `HAVEGED_BIN`、`HAVEGED_PIDFILE`、`HAVEGED_ARGS` 覆盖默认值。
+与 dropbear、tftpd 不同，haveged 的启动脚本**随包发布**而不是仅作为可选 overlay：没有它守护进程不会启动，熵池问题依旧存在。包内路径与目标机根文件系统一致，直接解包到 `/` 即可生效。仓库中的 `etc/haveged/` 既是打包来源，也可单独取用。
+
+`S10haveged` 的编号 `S10` 让它在 `rcS` 中早于 `S95dropbear` 启动，脚本会在启动后轮询 `/proc/sys/kernel/random/entropy_avail`，等熵池达到 256 位再返回，确保后续 host key 生成不会阻塞。支持 `start`、`stop`、`restart`、`status`，可用 `HAVEGED_BIN`、`HAVEGED_PIDFILE`、`HAVEGED_ARGS` 覆盖默认值。
 
 wpa_supplicant workflow 可通过 `workflow_dispatch` 手动触发；只有 `v2.12-wpa_supplicant` tag 会创建 GitHub Release。每个目标同时生成 dynamic 和 static 两种 `wpa_supplicant-2.12-<目标平台>-<dynamic|static>.tar.gz`，包内包含：
 

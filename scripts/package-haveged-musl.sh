@@ -36,10 +36,26 @@ mkdir -p "$DIST_DIR" "$PACKAGE_ROOT"
 
 cp -a "$INSTALL_PREFIX/." "$PACKAGE_ROOT/"
 
+# haveged is useless without something to start it: the whole point is to have
+# entropy available before dropbear generates host keys. Unlike the dropbear
+# overlay, which only adds convenience, this init script is required for the
+# package to do anything, so it ships inside the archive. The layout mirrors
+# the target filesystem root, so unpacking onto / installs it directly.
+HAVEGED_ETC_DIR=${HAVEGED_ETC_DIR:-"$REPO_ROOT/etc/haveged"}
+if [[ -d "$HAVEGED_ETC_DIR" ]]; then
+  mkdir -p "$PACKAGE_ROOT/etc"
+  cp -a "$HAVEGED_ETC_DIR/." "$PACKAGE_ROOT/etc/"
+  # Keep the scripts executable regardless of how the repo was checked out.
+  while IFS= read -r script; do
+    chmod 0755 "$script"
+  done < <(find "$PACKAGE_ROOT/etc/init.d" -type f -name '[SK][0-9][0-9]*' 2>/dev/null || true)
+else
+  die "haveged etc overlay not found: $HAVEGED_ETC_DIR"
+fi
+
 cat >> "$PACKAGE_ROOT/BUILD_INFO.txt" <<EOF
 package=$PACKAGE_NAME
-software=$SOFTWARE_NAME
-binaries=haveged
+etc_overlay=etc/init.d/S10haveged
 created_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
 

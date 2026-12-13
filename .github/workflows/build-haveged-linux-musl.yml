@@ -11,12 +11,14 @@ on:
     paths:
       - '.github/workflows/build-haveged-linux-musl.yml'
       - 'archive/haveged-1.9.27.tar.gz'
+      - 'etc/haveged/**'
       - 'scripts/build-haveged-musl.sh'
       - 'scripts/package-haveged-musl.sh'
   pull_request:
     paths:
       - '.github/workflows/build-haveged-linux-musl.yml'
       - 'archive/haveged-1.9.27.tar.gz'
+      - 'etc/haveged/**'
       - 'scripts/build-haveged-musl.sh'
       - 'scripts/package-haveged-musl.sh'
 
