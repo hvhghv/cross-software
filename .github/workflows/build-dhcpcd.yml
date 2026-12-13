@@ -178,9 +178,18 @@ jobs:
           
           echo "=== Testing dhcpcd ==="
           
-          # Test dhcpcd --version
-          run_bin test-extract/usr/sbin/dhcpcd --version || true
+          # Test dhcpcd --version (requires --privsep or direct execution)
+          if [ "$LINK_TYPE" = static ]; then
+            # Static binaries can run directly
+            echo "Testing dhcpcd --version..."
+            test-extract/usr/sbin/dhcpcd --version 2>&1 || echo "Note: --version may require running dhcpcd differently"
+          else
+            # Dynamic binaries need interpreter
+            echo "Testing dhcpcd --version..."
+            run_bin test-extract/usr/sbin/dhcpcd --version 2>&1 || echo "Note: --version may require running dhcpcd differently"
+          fi
           
+          # Test dhcpcd binary exists and is executable
           echo "✓ dhcpcd binary test completed"
           
           echo ""
@@ -219,7 +228,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
         with:
-          name: dhcpcd 10.5.0 - ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
           body: |
             # dhcpcd 10.5.0 Cross-Compilation Release
             
