@@ -170,6 +170,14 @@ stage_gcc() {
     gcc_flags+=(--disable-lto)
   fi
 
+  # GCC needs GMP, MPFR and MPC headers and libraries. The cross sysroot does
+  # not ship them (they are build-time only for the cross toolchain), so the
+  # sources are linked into the GCC tree and GCC builds them in-tree.
+  for dep in "gmp-$GMP_VERSION" "mpfr-$MPFR_VERSION" "mpc-$MPC_VERSION"; do
+    [[ -d "$MCM_ROOT/$dep" ]] || die "missing dependency source: $MCM_ROOT/$dep"
+    ln -sfn "../../$dep" "$src/${dep%%-*}"
+  done
+
   (
     cd "$obj"
     # The freshly built native binutils must be found before the cross one so
@@ -203,12 +211,6 @@ stage_gcc() {
         --with-sysroot=/ \
         --with-build-sysroot="$CROSS_SYSROOT" \
         --with-native-system-header-dir=/include \
-        --with-gmp-include="$CROSS_SYSROOT/include" \
-        --with-gmp-lib="$CROSS_SYSROOT/lib" \
-        --with-mpfr-include="$CROSS_SYSROOT/include" \
-        --with-mpfr-lib="$CROSS_SYSROOT/lib" \
-        --with-mpc-include="$CROSS_SYSROOT/include" \
-        --with-mpc-lib="$CROSS_SYSROOT/lib" \
         "${gcc_flags[@]}"
     make -j "$JOBS" all-gcc
     make -j "$JOBS" all-target-libgcc
