@@ -70,6 +70,14 @@ else
   OPT_FLAGS='-O2 -g -fno-lto'
 fi
 
+# The tools produced during the build (as, ld, cc1, ...) are target binaries
+# that have to run on the x86_64 runner through qemu-user. A dynamically
+# linked musl binary would look for /lib/ld-musl-<arch>.so.1 on the build
+# machine and fail with "Could not open '/lib/ld-musl-...'", so the build-time
+# tools are linked statically. Only the final installed toolchain stays
+# dynamic, and it is tested through the packaged sysroot.
+HOST_LDFLAGS=${HOST_LDFLAGS:--static}
+
 # The native compiler has to be able to run on the target, so it is linked
 # against the target musl. gcc/binutils also need a handful of host libraries
 # at build time, which come from the cross toolchain prefix.
@@ -98,7 +106,7 @@ stage_binutils() {
   (
     cd "$obj"
     CC="$CROSS_CC" CXX="$CROSS_CXX" \
-    CFLAGS="$OPT_FLAGS" CXXFLAGS="$OPT_FLAGS" LDFLAGS='' \
+    CFLAGS="$OPT_FLAGS" CXXFLAGS="$OPT_FLAGS" LDFLAGS="$HOST_LDFLAGS" \
       "$src/configure" \
         "${CONFIGURE_COMMON[@]}" \
         --disable-multilib \
@@ -149,6 +157,7 @@ stage_gcc() {
     CFLAGS="$OPT_FLAGS" CXXFLAGS="$OPT_FLAGS" \
     CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
     BOOT_CFLAGS="$OPT_FLAGS" \
+    LDFLAGS="$HOST_LDFLAGS" \
       "$src/configure" \
         "${CONFIGURE_COMMON[@]}" \
         --enable-languages=c,c++ \

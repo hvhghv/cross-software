@@ -102,6 +102,7 @@ target=$TARGET_TRIPLET
 host=$TARGET_TRIPLET
 variant=$variant
 kind=native
+linkage=static
 release_id=$TOOLCHAIN_RELEASE_ID
 musl_cross_make_commit=$MUSL_CROSS_MAKE_COMMIT
 optimization=-O2
