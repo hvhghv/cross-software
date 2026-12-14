@@ -221,6 +221,15 @@ patch_makefile_tools() {
       next
     }
 
+    # The GATT client/server are the point of this build, but bluez lists them
+    # under noinst_PROGRAMS, so they are compiled and then thrown away. Pull
+    # them out of that list and re-add them as installed programs below.
+    /tools\/btgatt-client/ && !/_LDADD|_SOURCES/ {
+      gsub(/tools\/btgatt-client[ \t]*/, "")
+      gsub(/tools\/btgatt-server[ \t]*/, "")
+      flush(); pending = $0; next
+    }
+
     # Per-target assignments, including continuation lines.
     /^(tools_(mpris_proxy|btiotest|bneptest|gatt_service|sdptool|cltest|oobtest|advtest)|profiles_iap_iapd)_(SOURCES|LDADD) = / {
       skip = 1
@@ -255,6 +264,14 @@ patch_makefile_tools() {
   # noinst_PROGRAMS list. Once the following cltest line is removed the list
   # would end there, silently dropping the remaining tools. Restore it.
   sed -i 's|^\([[:space:]]*tools/btsnoop tools/btproxy\)[[:space:]]*$|\1 \\|' "$file"
+
+  # The GATT tools were removed from noinst_PROGRAMS above; install them.
+  cat >> "$file" <<'EOF'
+
+# cross-software: install the GATT client/server instead of building them as
+# noinst programs. bluez only ships them for its own test suite.
+bin_PROGRAMS += tools/btgatt-client tools/btgatt-server
+EOF
 
   printf '%s\n' '# cross-software: drop glib/dbus tools' | cat - "$file" > "$file.tmp"
   mv "$file.tmp" "$file"
