@@ -92,10 +92,17 @@ export LDFLAGS_FOR_TARGET="${LDFLAGS_FOR_TARGET:-$HOST_LDFLAGS}"
 # cross compiler yields aarch64 binaries that cannot execute on the x86_64
 # runner, which shows up as "checking size of int... 0" inside that nested
 # configure. The host gcc is the correct choice there.
+#
+# The host compiler must not inherit the -static used for target builds:
+# linking a probe statically against the runner's glibc fails (no static
+# libstdc++/libc for it), and gcc then reports "g++ supports C++14 features
+# by default... no". BUILD_LDFLAGS therefore stays empty.
 BUILD_CC=${BUILD_CC:-gcc}
 BUILD_CXX=${BUILD_CXX:-g++}
+BUILD_LDFLAGS=${BUILD_LDFLAGS:-}
 require_command "$BUILD_CC"
 require_command "$BUILD_CXX"
+export LDFLAGS_FOR_BUILD="${LDFLAGS_FOR_BUILD:-$BUILD_LDFLAGS}"
 
 # The native compiler has to be able to run on the target, so it is linked
 # against the target musl. gcc/binutils also need a handful of host libraries
@@ -213,8 +220,9 @@ stage_gcc() {
     CFLAGS="$OPT_FLAGS" CXXFLAGS="$OPT_FLAGS" \
     CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
     BOOT_CFLAGS="$OPT_FLAGS" \
-    LDFLAGS="$HOST_LDFLAGS" \
+    LDFLAGS="$BUILD_LDFLAGS" \
     LDFLAGS_FOR_TARGET="$HOST_LDFLAGS" \
+    LDFLAGS_FOR_BUILD="$BUILD_LDFLAGS" \
       "$src/configure" \
         "${CONFIGURE_COMMON[@]}" \
         --enable-languages=c,c++ \
