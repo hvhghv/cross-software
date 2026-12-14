@@ -115,6 +115,15 @@ require_command "$BUILD_CXX"
 # then searches the musl sysroot for its C++ headers, finds none, and reports
 # "supports C++14 features... no" for every -std flag. Pinning the build-side
 # sysroot to / keeps those probes on the host's own headers.
+#
+# The gcc stage prepends the freshly built native binutils to PATH so gcc
+# links against the target assembler it just produced. That also shadows the
+# host "as" for /usr/bin/g++, which then fails with
+#
+#   as: unrecognized option `--64'
+#
+# and every build-side probe reports "no". -B/usr/bin makes the host compiler
+# look for its own assembler before PATH.
 export CC_FOR_BUILD="${CC_FOR_BUILD:-$BUILD_CC}"
 export CXX_FOR_BUILD="${CXX_FOR_BUILD:-$BUILD_CXX}"
 export CFLAGS_FOR_BUILD="${CFLAGS_FOR_BUILD:---sysroot=/}"
@@ -135,9 +144,13 @@ BUILD_CXX=$(command -v "$BUILD_CXX")
 # from the log alone.
 echo "build cc=$BUILD_CC ($("$BUILD_CC" -dumpversion 2>/dev/null || echo unknown))"
 echo "build cxx=$BUILD_CXX ($("$BUILD_CXX" -dumpversion 2>/dev/null || echo unknown))"
-# Mirror gcc/configure's probe: it links without -static and runs the result.
+# Mirror gcc/configure's probe: it assembles and compiles without -static, so
+# exercise the same path. -B/usr/bin is included because the gcc stage puts the
+# freshly built target binutils first in PATH, which otherwise shadows the
+# host assembler and makes every build-side probe fail.
 if ! printf 'int main(){return 0;}\n' \
-  | "$BUILD_CXX" -x c++ -std=c++14 -o /tmp/build-cxx-probe - 2>/tmp/build-cxx-probe.err
+  | "$BUILD_CXX" -B/usr/bin -x c++ -std=c++14 --sysroot=/ \
+      -o /tmp/build-cxx-probe - 2>/tmp/build-cxx-probe.err
 then
   echo "host C++ compiler cannot build a C++14 program:" >&2
   cat /tmp/build-cxx-probe.err >&2
@@ -273,6 +286,8 @@ stage_gcc() {
     # same clean values.
     PATH="$binutils_prefix/bin:$binutils_prefix/$TARGET_TRIPLET/bin:$PATH" \
     CC="$CROSS_CC" CXX="$CROSS_CXX" \
+    CC_FOR_BUILD="$BUILD_CC -B/usr/bin" \
+    CXX_FOR_BUILD="$BUILD_CXX -B/usr/bin" \
     CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
     BOOT_CFLAGS="$OPT_FLAGS" \
     LDFLAGS_FOR_TARGET="$HOST_LDFLAGS" \
