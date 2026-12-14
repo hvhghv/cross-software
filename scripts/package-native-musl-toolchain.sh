@@ -134,23 +134,34 @@ lto=$lto_status
 EOF
 }
 
-# Every ELF file in a native package is a target binary, so stripping has to go
-# through the target strip executed under QEMU.
+# Every ELF file in a native package is a target binary. Stripping it through
+# the target strip under QEMU works but is fragile: one QEMU process per file,
+# and it dies with "Bus error" partway through a large tree.
+#
+# The host's GNU strip understands every architecture through BFD, so prefer it
+# and keep the QEMU path as a fallback.
 strip_nodebug_tree() {
   local root=$1
   local candidate
+  local -a strip_cmd
+
+  if command -v strip >/dev/null 2>&1; then
+    strip_cmd=(strip --strip-debug)
+  else
+    strip_cmd=("$QEMU_RUNNER" -L "$root" "$root/bin/$TARGET_TRIPLET-strip" --strip-debug)
+  fi
 
   while IFS= read -r candidate; do
     case "$candidate" in
       *.a|*.o)
-        "$QEMU_RUNNER" -L "$root" "$root/bin/$TARGET_TRIPLET-strip" --strip-debug "$candidate"
+        "${strip_cmd[@]}" "$candidate"
         continue
         ;;
     esac
 
     file -b "$candidate" | grep -q ELF || continue
     readelf -h "$candidate" 2>/dev/null | grep -Fq "$TARGET_MACHINE" || continue
-    "$QEMU_RUNNER" -L "$root" "$root/bin/$TARGET_TRIPLET-strip" --strip-debug "$candidate"
+    "${strip_cmd[@]}" "$candidate"
   done < <(find "$root" -type f -print)
 }
 
