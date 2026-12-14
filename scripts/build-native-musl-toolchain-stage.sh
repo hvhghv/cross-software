@@ -104,6 +104,13 @@ require_command "$BUILD_CC"
 require_command "$BUILD_CXX"
 export LDFLAGS_FOR_BUILD="${LDFLAGS_FOR_BUILD:-$BUILD_LDFLAGS}"
 
+# Resolve the host compilers to absolute paths before the cross toolchain is
+# prepended to PATH. gcc's configure probes a bare "g++" for C++14 support, and
+# once the cross prefix is first in PATH that lookup can land on a different
+# binary than the host one. Pinning the absolute path removes the ambiguity.
+BUILD_CC=$(command -v "$BUILD_CC")
+BUILD_CXX=$(command -v "$BUILD_CXX")
+
 # The native compiler has to be able to run on the target, so it is linked
 # against the target musl. gcc/binutils also need a handful of host libraries
 # at build time, which come from the cross toolchain prefix.
@@ -217,8 +224,10 @@ stage_gcc() {
     # that gcc links against the target assembler/linker it just produced.
     PATH="$binutils_prefix/bin:$binutils_prefix/$TARGET_TRIPLET/bin:$PATH" \
     CC="$CROSS_CC" CXX="$CROSS_CXX" \
-    CFLAGS="$OPT_FLAGS" CXXFLAGS="$OPT_FLAGS" \
+    CC_FOR_BUILD="$BUILD_CC" CXX_FOR_BUILD="$BUILD_CXX" \
+    CFLAGS="$OPT_FLAGS" \
     CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
+    CFLAGS_FOR_BUILD="" CXXFLAGS_FOR_BUILD="" \
     BOOT_CFLAGS="$OPT_FLAGS" \
     LDFLAGS="$BUILD_LDFLAGS" \
     LDFLAGS_FOR_TARGET="$HOST_LDFLAGS" \
