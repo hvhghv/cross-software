@@ -393,7 +393,7 @@ build_and_install_musl() {
     LD="$target_ld" \
     CFLAGS="$OPT_FLAGS" \
       "$musl_src/configure" \
-        --prefix=/usr \
+        --prefix=/ \
         --host="$TARGET_TRIPLET" \
         --build="$BUILD_TRIPLET" \
         --disable-warnings

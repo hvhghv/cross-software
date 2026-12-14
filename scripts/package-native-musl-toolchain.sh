@@ -52,8 +52,14 @@ make_musl_loader_relocatable() {
 
   while IFS= read -r loader; do
     loader_target=$(readlink "$loader")
-    [[ "$loader_target" == /lib/libc.so || "$loader_target" == libc.so ]] \
-      || die "unexpected musl loader target: $loader -> $loader_target"
+    # The loader must point at a path that exists inside the package so the
+    # toolchain stays relocatable. musl is installed with --prefix=/ so the
+    # target is /lib/libc.so; a prefix built with --prefix=/usr would use
+    # /usr/lib/libc.so instead. Rewrite either form to the sibling libc.so.
+    case "$loader_target" in
+      /usr/lib/libc.so|/lib/libc.so|libc.so) ;;
+      *) die "unexpected musl loader target: $loader -> $loader_target" ;;
+    esac
     ln -sfn libc.so "$loader"
     loader_count=$((loader_count + 1))
   done < <(find "$root/lib" -maxdepth 1 -type l -name 'ld-musl-*.so.1' -print)
