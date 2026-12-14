@@ -309,17 +309,30 @@ jobs:
             fi
           }
 
-          # Both tools parse their arguments and exit non-zero when run
-          # without any, so only the output is asserted. btgatt-client
-          # reports "Destination address required!" while btgatt-server
-          # prints its usage block, so accept either.
-          for tool in btgatt-client btgatt-server; do
-            set +e
-            run_target "$INSTALL_PREFIX/bin/$tool" > "$tool.out" 2>&1
-            set -e
-            cat "$tool.out"
-            grep -Eqi 'usage|btgatt|destination address|options are' "$tool.out"
-          done
+          # btgatt-client only validates its arguments, so running it without
+          # any is a safe smoke test: it prints "Destination address required!"
+          # and exits non-zero.
+          set +e
+          run_target "$INSTALL_PREFIX/bin/btgatt-client" > btgatt-client.out 2>&1
+          set -e
+          cat btgatt-client.out
+          grep -Eqi 'usage|btgatt|destination address|options are' btgatt-client.out
+
+          # btgatt-server is different: without arguments it immediately tries
+          # to open an AF_BLUETOOTH L2CAP socket, which qemu-user does not
+          # emulate, so it always fails with "Address family not supported by
+          # protocol". Its startup path is therefore only validated up to the
+          # syscall, which is enough to prove the binary and its libraries
+          # load and run under the target ABI.
+          set +e
+          run_target "$INSTALL_PREFIX/bin/btgatt-server" > btgatt-server.out 2>&1
+          set -e
+          cat btgatt-server.out
+          if grep -Eqi 'cannot execute|not found|error while loading|no such file' btgatt-server.out; then
+            echo "btgatt-server failed to start" >&2
+            exit 1
+          fi
+          grep -Eqi 'l2cap|address family|usage|btgatt' btgatt-server.out
 
       - name: Package bluez
         id: package
