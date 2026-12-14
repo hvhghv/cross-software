@@ -220,7 +220,10 @@ jobs:
           set -euo pipefail
           file "$BLUETOOTH_LIB" | tee lib.file
           if [ "$LINKAGE" = static ]; then
-            grep -Eqi 'statically linked' lib.file
+            # A static build installs an archive, not a linked executable, so
+            # "file" reports "current ar archive" rather than "statically
+            # linked".
+            grep -Eqi 'ar archive' lib.file
           else
             grep -qi 'dynamically linked' lib.file
           fi
@@ -242,8 +245,24 @@ jobs:
         run: |
           set -euo pipefail
           # The whole point of this build is that neither library is needed.
-          for binary in "$BLUETOOTH_LIB" \
-            "$INSTALL_PREFIX/bin/btgatt-client" \
+          #
+          # readelf only understands linked objects, so an archive has to be
+          # inspected through its undefined symbols instead.
+          if [ "${BLUETOOTH_LIB##*.}" = a ]; then
+            if nm -u "$BLUETOOTH_LIB" 2>/dev/null | grep -Eqi 'g_|dbus_|gdbus'; then
+              echo "$BLUETOOTH_LIB still references glib or dbus symbols" >&2
+              nm -u "$BLUETOOTH_LIB" | grep -Ei 'g_|dbus_|gdbus' >&2
+              exit 1
+            fi
+          else
+            if readelf -d "$BLUETOOTH_LIB" 2>/dev/null | grep -Eqi 'libglib|libdbus|libgio'; then
+              echo "$BLUETOOTH_LIB still depends on glib or dbus" >&2
+              readelf -d "$BLUETOOTH_LIB" >&2
+              exit 1
+            fi
+          fi
+
+          for binary in "$INSTALL_PREFIX/bin/btgatt-client" \
             "$INSTALL_PREFIX/bin/btgatt-server"
           do
             if readelf -d "$binary" 2>/dev/null | grep -Eqi 'libglib|libdbus|libgio'; then
