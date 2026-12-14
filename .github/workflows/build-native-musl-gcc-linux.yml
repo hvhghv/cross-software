@@ -253,7 +253,7 @@ jobs:
           retention-days: 1
 
   build-gcc:
-    name: gcc / ${{ matrix.target }}
+    name: gcc / ${{ matrix.target }} / ${{ matrix.flavor }}
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     needs:
@@ -261,7 +261,10 @@ jobs:
       - build-binutils
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.prepare-sources.outputs.matrix) }}
+      # The compiler has to be configured per flavour: --enable-lto and
+      # --disable-lto are configure-time decisions, so a single build cannot
+      # satisfy both variants.
+      matrix: ${{ fromJSON(needs.prepare-sources.outputs.finish_matrix) }}
 
     steps:
       - name: Check out repository
@@ -321,7 +324,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: native-musl-toolchain-gcc-configlog-${{ matrix.arch }}
+          name: native-musl-toolchain-gcc-configlog-${{ matrix.arch }}-${{ matrix.flavor }}
           path: |
             build/musl-toolchain-native/${{ matrix.target }}/musl-cross-make/build/${{ matrix.target }}/${{ matrix.target }}/obj_gcc/config.log
             build/musl-toolchain-native/${{ matrix.target }}/musl-cross-make/build/${{ matrix.target }}/${{ matrix.target }}/obj_gcc/gcc/config.log
@@ -332,7 +335,7 @@ jobs:
       - name: Upload gcc stage
         uses: actions/upload-artifact@v4
         with:
-          name: native-musl-toolchain-gcc-${{ matrix.arch }}
+          name: native-musl-toolchain-gcc-${{ matrix.arch }}-${{ matrix.flavor }}
           path: ${{ steps.stage.outputs.stage_archive }}
           if-no-files-found: error
           compression-level: 0
@@ -388,7 +391,7 @@ jobs:
       - name: Download gcc stage
         uses: actions/download-artifact@v4
         with:
-          name: native-musl-toolchain-gcc-${{ matrix.arch }}
+          name: native-musl-toolchain-gcc-${{ matrix.arch }}-${{ matrix.flavor }}
           path: stage-input
 
       - name: Build and install native libstdc++
