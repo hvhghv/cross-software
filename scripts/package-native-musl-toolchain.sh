@@ -134,19 +134,24 @@ lto=$lto_status
 EOF
 }
 
-# Every ELF file in a native package is a target binary. Stripping it through
-# the target strip under QEMU works but is fragile: one QEMU process per file,
-# and it dies with "Bus error" partway through a large tree.
+# Every ELF file in a native package is a target binary. Two ways to strip them
+# both have problems:
 #
-# The host's GNU strip understands every architecture through BFD, so prefer it
-# and keep the QEMU path as a fallback.
+#   * the target strip under QEMU starts one emulator process per file and
+#     dies with "Bus error" partway through a large tree;
+#   * the host's strip is usually built for its own architecture only and
+#     answers "Unable to recognise the format of the input file".
+#
+# The cross toolchain's strip is an x86_64 program that understands the target
+# format natively, so prefer it and keep the QEMU path as a fallback.
 strip_nodebug_tree() {
   local root=$1
   local candidate
   local -a strip_cmd
 
-  if command -v strip >/dev/null 2>&1; then
-    strip_cmd=(strip --strip-debug)
+  local cross_strip="${CROSS_TOOLCHAIN_ROOT:-}/bin/$TARGET_TRIPLET-strip"
+  if [[ -x "$cross_strip" ]]; then
+    strip_cmd=("$cross_strip" --strip-debug)
   else
     strip_cmd=("$QEMU_RUNNER" -L "$root" "$root/bin/$TARGET_TRIPLET-strip" --strip-debug)
   fi

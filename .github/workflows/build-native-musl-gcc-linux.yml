@@ -409,6 +409,7 @@ jobs:
           TARGET_TRIPLET: ${{ matrix.target }}
           TOOLCHAIN_FLAVOR: ${{ matrix.flavor }}
           QEMU_RUNNER: ${{ matrix.qemu }}
+          CROSS_TOOLCHAIN_ROOT: ${{ github.workspace }}/cross-toolchain
           INSTALL_PREFIX: ${{ steps.build.outputs.install_prefix }}
         run: bash scripts/package-native-musl-toolchain.sh
 
