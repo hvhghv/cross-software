@@ -244,11 +244,68 @@ patch_makefile_tools() {
   echo "patched Makefile.tools to drop glib/dbus tools"
 }
 
+# The daemon itself is built unconditionally and pulls in glib through
+# src/log.c, src/backtrace.c and libshared-glib. Guard it (and the plugin
+# machinery that goes with it) behind the GLIB_ENABLED conditional defined in
+# the patched configure.ac, so --disable-glib really drops the daemon.
+patch_makefile_am() {
+  local file="$BLUEZ_SRC/Makefile.am"
+
+  grep -q 'cross-software: guard bluetoothd' "$file" && return 0
+
+  python3 - "$file" <<'PY'
+import sys
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as handle:
+    lines = handle.readlines()
+
+marker = "# cross-software: guard bluetoothd\n"
+if marker in lines:
+    sys.exit(0)
+
+# The daemon block starts at "builtin_modules =" and ends with the
+# nodist_src_bluetoothd_SOURCES assignment. Everything in between belongs to
+# bluetoothd, so wrapping the whole range keeps automake from complaining
+# about variables without a program.
+start = None
+end = None
+for index, line in enumerate(lines):
+    if line.startswith("builtin_modules ="):
+        start = index
+    if line.startswith("nodist_src_bluetoothd_SOURCES ="):
+        end = index
+        break
+
+if start is None or end is None:
+    sys.exit("Makefile.am: bluetoothd block not found")
+
+header = [
+    marker,
+    "# The daemon needs glib (src/log.c, src/backtrace.c, libshared-glib) and\n",
+    "# dbus. Only build it when glib is enabled.\n",
+    "if GLIB_ENABLED\n",
+]
+footer = ["endif\n"]
+
+lines[start:start] = header
+# The footer goes after the original end line, which shifted by len(header).
+lines.insert(end + len(header) + 1, footer[0])
+
+with open(path, "w", encoding="utf-8") as handle:
+    handle.writelines(lines)
+PY
+
+  echo "patched Makefile.am to guard bluetoothd"
+}
+
 patch_configure_ac
 # Makefile.tools is included by Makefile.am, so it has to be edited *before*
 # autoreconf runs: automake inlines its contents into Makefile.in, and editing
 # it afterwards would have no effect on the generated build rules.
 patch_makefile_tools
+# The daemon block lives in Makefile.am itself and is guarded the same way.
+patch_makefile_am
 
 # The shipped configure predates the patch, so it has to be regenerated.
 for command in autoreconf automake autoconf libtoolize; do
