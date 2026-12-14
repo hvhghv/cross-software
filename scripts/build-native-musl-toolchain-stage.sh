@@ -111,6 +111,22 @@ export LDFLAGS_FOR_BUILD="${LDFLAGS_FOR_BUILD:-$BUILD_LDFLAGS}"
 BUILD_CC=$(command -v "$BUILD_CC")
 BUILD_CXX=$(command -v "$BUILD_CXX")
 
+# gcc's configure probes the host C++ compiler for C++14 support and aborts
+# with "A compiler with support for C++14 language features is required" when
+# the probe fails. Print what is about to be used so a failure is diagnosable
+# from the log alone.
+echo "build cc=$BUILD_CC ($("$BUILD_CC" -dumpversion 2>/dev/null || echo unknown))"
+echo "build cxx=$BUILD_CXX ($("$BUILD_CXX" -dumpversion 2>/dev/null || echo unknown))"
+if ! printf 'int main(){return 0;}\n' \
+  | "$BUILD_CXX" -x c++ -std=c++14 -o /tmp/build-cxx-probe - 2>/tmp/build-cxx-probe.err
+then
+  echo "host C++ compiler cannot build a C++14 program:" >&2
+  cat /tmp/build-cxx-probe.err >&2
+  die "host C++ compiler is unusable: $BUILD_CXX"
+fi
+rm -f /tmp/build-cxx-probe /tmp/build-cxx-probe.err
+echo "host C++14 probe ok"
+
 # The native compiler has to be able to run on the target, so it is linked
 # against the target musl. gcc/binutils also need a handful of host libraries
 # at build time, which come from the cross toolchain prefix.
@@ -225,13 +241,9 @@ stage_gcc() {
     PATH="$binutils_prefix/bin:$binutils_prefix/$TARGET_TRIPLET/bin:$PATH" \
     CC="$CROSS_CC" CXX="$CROSS_CXX" \
     CC_FOR_BUILD="$BUILD_CC" CXX_FOR_BUILD="$BUILD_CXX" \
-    CFLAGS="$OPT_FLAGS" \
     CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
-    CFLAGS_FOR_BUILD="" CXXFLAGS_FOR_BUILD="" \
     BOOT_CFLAGS="$OPT_FLAGS" \
-    LDFLAGS="$BUILD_LDFLAGS" \
     LDFLAGS_FOR_TARGET="$HOST_LDFLAGS" \
-    LDFLAGS_FOR_BUILD="$BUILD_LDFLAGS" \
       "$src/configure" \
         "${CONFIGURE_COMMON[@]}" \
         --enable-languages=c,c++ \
@@ -256,8 +268,18 @@ stage_gcc() {
         --with-build-sysroot="$CROSS_SYSROOT" \
         --with-native-system-header-dir=/include \
         "${gcc_flags[@]}"
-    make -j "$JOBS" all-gcc
-    make -j "$JOBS" all-target-libgcc
+    make -j "$JOBS" \
+      CC="$CROSS_CC" CXX="$CROSS_CXX" \
+      CC_FOR_BUILD="$BUILD_CC" CXX_FOR_BUILD="$BUILD_CXX" \
+      CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
+      LDFLAGS_FOR_TARGET="$HOST_LDFLAGS" \
+      all-gcc
+    make -j "$JOBS" \
+      CC="$CROSS_CC" CXX="$CROSS_CXX" \
+      CC_FOR_BUILD="$BUILD_CC" CXX_FOR_BUILD="$BUILD_CXX" \
+      CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
+      LDFLAGS_FOR_TARGET="$HOST_LDFLAGS" \
+      all-target-libgcc
     make -j "$JOBS" DESTDIR="$prefix" install-gcc install-target-libgcc
   )
 
