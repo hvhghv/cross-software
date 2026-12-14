@@ -86,12 +86,25 @@ HOST_LDFLAGS=${HOST_LDFLAGS:--static}
 # target-side links, so it has to carry -static as well.
 export LDFLAGS_FOR_TARGET="${LDFLAGS_FOR_TARGET:-$HOST_LDFLAGS}"
 
+# CC_FOR_BUILD must produce programs that run on the *build* machine. gcc
+# creates a nested build.<pid> directory for its own generators (genattrtab,
+# genrecog, ...) and compiles them with CC_FOR_BUILD; pointing that at the
+# cross compiler yields aarch64 binaries that cannot execute on the x86_64
+# runner, which shows up as "checking size of int... 0" inside that nested
+# configure. The host gcc is the correct choice there.
+BUILD_CC=${BUILD_CC:-gcc}
+BUILD_CXX=${BUILD_CXX:-g++}
+require_command "$BUILD_CC"
+require_command "$BUILD_CXX"
+
 # The native compiler has to be able to run on the target, so it is linked
 # against the target musl. gcc/binutils also need a handful of host libraries
 # at build time, which come from the cross toolchain prefix.
 export PATH="$CROSS_TOOLCHAIN_ROOT/bin:$PATH"
-export CC_FOR_BUILD="$CROSS_CC"
-export CXX_FOR_BUILD="$CROSS_CXX"
+# CC_FOR_BUILD/CXX_FOR_BUILD build gcc's own generators, which run on the
+# build machine, so they must be native compilers, not the cross toolchain.
+export CC_FOR_BUILD="$BUILD_CC"
+export CXX_FOR_BUILD="$BUILD_CXX"
 
 CONFIGURE_COMMON=(
   --build="$BUILD_TRIPLET"
