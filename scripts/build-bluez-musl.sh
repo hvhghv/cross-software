@@ -130,14 +130,16 @@ if old not in text:
 
 text = text.replace(old, new, 1)
 
-# The three D-Bus directory lookups abort when dbus is absent.
+# The three D-Bus directory lookups abort when dbus is absent. Each one has an
+# outer check (with --with-* unset) and, for dbusconfdir, a nested re-check
+# after the pkg-config lookup, so every occurrence has to be guarded.
 for var in ("path_dbusconfdir", "path_dbussystembusdir", "path_dbussessionbusdir"):
     old_abort = 'if (test -z "${%s}"); then' % var
     new_abort = ('if (test -z "${%s}" && \\\n'
                  '            test "x${enable_dbus}" = "xyes"); then') % var
     if old_abort not in text:
         sys.exit("configure.ac: %s abort check not found" % var)
-    text = text.replace(old_abort, new_abort, 1)
+    text = text.replace(old_abort, new_abort)
 
 with open(path, "w", encoding="utf-8") as handle:
     handle.write(text)
@@ -299,6 +301,70 @@ PY
   echo "patched Makefile.am to guard bluetoothd"
 }
 
+# src/libshared-glib.la is the glib-backed variant of the shared helpers
+# (io-glib.c, mainloop-glib.c, timeout-glib.c). Its only consumers here were
+# bluetoothd and the unit tests, both of which are already disabled, but
+# automake still tries to build it because it is listed in
+# noinst_LTLIBRARIES unconditionally. Split that declaration so only the
+# mainloop variant stays, and guard the glib variant's definitions.
+patch_makefile_am_libshared() {
+  local file="$BLUEZ_SRC/Makefile.am"
+
+  grep -q 'cross-software: guard libshared-glib' "$file" && return 0
+
+  python3 - "$file" <<'PY'
+import sys
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as handle:
+    text = handle.read()
+
+marker = "# cross-software: guard libshared-glib"
+if marker in text:
+    sys.exit(0)
+
+old_decl = "noinst_LTLIBRARIES += src/libshared-glib.la src/libshared-mainloop.la\n"
+new_decl = (
+    marker + "\n"
+    "# libshared-mainloop is plain C and always built; libshared-glib needs\n"
+    "# glib and is only used by the daemon and the unit tests.\n"
+    "noinst_LTLIBRARIES += src/libshared-mainloop.la\n"
+    "if GLIB_ENABLED\n"
+    "noinst_LTLIBRARIES += src/libshared-glib.la\n"
+    "endif\n"
+)
+if old_decl not in text:
+    sys.exit("Makefile.am: libshared declaration not found")
+text = text.replace(old_decl, new_decl, 1)
+
+# The definitions span several continuation lines indented with tabs, so they
+# are located by their assignment names rather than by matching the exact
+# whitespace.
+lines = text.splitlines(keepends=True)
+start = None
+end = None
+for index, line in enumerate(lines):
+    if line.startswith("src_libshared_glib_la_SOURCES = "):
+        start = index
+    if start is not None and line.startswith("src_libshared_glib_la_CFLAGS = "):
+        end = index
+        break
+
+if start is None or end is None:
+    sys.exit("Makefile.am: libshared-glib definitions not found")
+
+lines.insert(start, "if GLIB_ENABLED\n")
+# +1 accounts for the line just inserted.
+lines.insert(end + 2, "endif\n")
+text = "".join(lines)
+
+with open(path, "w", encoding="utf-8") as handle:
+    handle.write(text)
+PY
+
+  echo "patched Makefile.am to guard libshared-glib"
+}
+
 patch_configure_ac
 # Makefile.tools is included by Makefile.am, so it has to be edited *before*
 # autoreconf runs: automake inlines its contents into Makefile.in, and editing
@@ -306,6 +372,7 @@ patch_configure_ac
 patch_makefile_tools
 # The daemon block lives in Makefile.am itself and is guarded the same way.
 patch_makefile_am
+patch_makefile_am_libshared
 
 # The shipped configure predates the patch, so it has to be regenerated.
 for command in autoreconf automake autoconf libtoolize; do
