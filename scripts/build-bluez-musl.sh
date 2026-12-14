@@ -168,29 +168,54 @@ patch_makefile_tools() {
   # per-target _SOURCES/_LDADD assignments (also possibly spanning lines).
   # Matching them with sed gets fragile once backslash continuations are
   # involved, so the whole rewrite is done in awk.
+  #
+  # Removing a continuation line can leave the previous line ending in a
+  # backslash followed by a blank line, which automake rejects. The buffer
+  # below keeps the previous line and strips its trailing backslash when the
+  # line after it is dropped.
   awk '
+    # Buffer one line so a dropped line can fix up its predecessor.
+    function flush() {
+      if (pending != "") {
+        print pending
+        pending = ""
+      }
+    }
+
     # Program list continuation lines. The _PROGRAMS keyword sits on the
     # previous line, so match the tool names directly and strip just those
     # tokens, leaving the rest of the line (and its trailing backslash) alone.
     # The gatt-service line also carries profiles/iap/iapd, which has to go
     # too, so that line is removed outright.
-    /tools\/gatt-service/ && !/_LDADD|_SOURCES/ { next }
-    /^[ \t]*profiles\/iap\/iapd$/ { next }
+    /tools\/gatt-service/ && !/_LDADD|_SOURCES/ {
+      sub(/[ \t]*\\[ \t]*$/, "", pending)
+      next
+    }
+    /^[ \t]*profiles\/iap\/iapd$/ {
+      sub(/[ \t]*\\[ \t]*$/, "", pending)
+      next
+    }
     /tools\/mpris-proxy/ && !/_LDADD|_SOURCES|systemduserunit/ {
       gsub(/tools\/mpris-proxy[ \t]*/, "")
-      print; next
+      flush(); pending = $0; next
     }
     /tools\/sdptool/ && !/_LDADD|_SOURCES/ {
       gsub(/tools\/sdptool[ \t]*/, "")
-      print; next
+      flush(); pending = $0; next
     }
-    /^[ \t]*tools\/btiotest tools\/bneptest \\$/ { next }
+    /^[ \t]*tools\/btiotest tools\/bneptest \\$/ {
+      sub(/[ \t]*\\[ \t]*$/, "", pending)
+      next
+    }
 
     # Per-target assignments, including continuation lines.
     /^(tools_(mpris_proxy|btiotest|bneptest|gatt_service|sdptool)|profiles_iap_iapd)_(SOURCES|LDADD) = / {
       skip = 1
     }
-    /^bin_PROGRAMS \+= tools\/meshctl$/ { next }
+    /^bin_PROGRAMS \+= tools\/meshctl$/ {
+      sub(/[ \t]*\\[ \t]*$/, "", pending)
+      next
+    }
     /^tools_meshctl_(SOURCES|LDADD) = / { skip = 1 }
     skip {
       if ($0 ~ /\\$/) next
@@ -199,9 +224,17 @@ patch_makefile_tools() {
     }
 
     # The systemd unit for mpris-proxy is gone with the tool.
-    /systemduserunit_DATA \+= tools\/mpris-proxy\.service$/ { next }
+    /systemduserunit_DATA \+= tools\/mpris-proxy\.service$/ {
+      sub(/[ \t]*\\[ \t]*$/, "", pending)
+      next
+    }
 
-    { print }
+    {
+      flush()
+      pending = $0
+    }
+
+    END { flush() }
   ' "$file" > "$file.tmp"
   mv "$file.tmp" "$file"
 
@@ -212,6 +245,10 @@ patch_makefile_tools() {
 }
 
 patch_configure_ac
+# Makefile.tools is included by Makefile.am, so it has to be edited *before*
+# autoreconf runs: automake inlines its contents into Makefile.in, and editing
+# it afterwards would have no effect on the generated build rules.
+patch_makefile_tools
 
 # The shipped configure predates the patch, so it has to be regenerated.
 for command in autoreconf automake autoconf libtoolize; do
@@ -221,10 +258,6 @@ done
   cd "$BLUEZ_SRC"
   autoreconf -fi >/dev/null 2>&1 || autoreconf -fi
 )
-
-# Makefile.tools is a static automake fragment included by Makefile.am, so it
-# is safe to edit after autoreconf has regenerated Makefile.in from it.
-patch_makefile_tools
 
 # Only the parts that do not need glib or dbus are kept: the GATT stack, the
 # self-contained mainloop, libbluetooth.la and the command line tools.
