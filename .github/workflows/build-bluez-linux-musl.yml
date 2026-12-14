@@ -309,14 +309,16 @@ jobs:
             fi
           }
 
-          # Both tools print usage and exit non-zero when run without
-          # arguments, so only the output is asserted.
+          # Both tools parse their arguments and exit non-zero when run
+          # without any, so only the output is asserted. btgatt-client
+          # reports "Destination address required!" while btgatt-server
+          # prints its usage block, so accept either.
           for tool in btgatt-client btgatt-server; do
             set +e
             run_target "$INSTALL_PREFIX/bin/$tool" > "$tool.out" 2>&1
             set -e
             cat "$tool.out"
-            grep -Eqi 'usage|btgatt' "$tool.out"
+            grep -Eqi 'usage|btgatt|destination address|options are' "$tool.out"
           done
 
       - name: Package bluez
