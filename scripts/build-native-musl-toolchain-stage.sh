@@ -109,12 +109,16 @@ require_command "$BUILD_CXX"
 # command line are consumed by the outer run only, so the nested run would
 # otherwise fall back to the bare "g++" it finds in PATH and inherit
 # LDFLAGS_FOR_TARGET=-static, which cannot link against the runner's glibc.
-# Exporting an explicit, empty LDFLAGS_FOR_BUILD keeps the build-side probes
-# dynamically linked.
+#
+# --with-build-sysroot points every compile at the target musl sysroot, which
+# is right for target code but wrong for the build-side probes: /usr/bin/g++
+# then searches the musl sysroot for its C++ headers, finds none, and reports
+# "supports C++14 features... no" for every -std flag. Pinning the build-side
+# sysroot to / keeps those probes on the host's own headers.
 export CC_FOR_BUILD="${CC_FOR_BUILD:-$BUILD_CC}"
 export CXX_FOR_BUILD="${CXX_FOR_BUILD:-$BUILD_CXX}"
-export CFLAGS_FOR_BUILD="${CFLAGS_FOR_BUILD:-}"
-export CXXFLAGS_FOR_BUILD="${CXXFLAGS_FOR_BUILD:-}"
+export CFLAGS_FOR_BUILD="${CFLAGS_FOR_BUILD:---sysroot=/}"
+export CXXFLAGS_FOR_BUILD="${CXXFLAGS_FOR_BUILD:---sysroot=/}"
 export CPPFLAGS_FOR_BUILD="${CPPFLAGS_FOR_BUILD:-}"
 export LDFLAGS_FOR_BUILD="${LDFLAGS_FOR_BUILD:-$BUILD_LDFLAGS}"
 
@@ -293,7 +297,15 @@ stage_gcc() {
         --enable-checking=release \
         --enable-tls \
         --with-build-sysroot="$CROSS_SYSROOT" \
-        "${gcc_flags[@]}"
+        "${gcc_flags[@]}" \
+      || {
+        # configure only reports the final symptom; the conftest failure that
+        # caused it is in config.log.
+        echo "gcc configure failed, relevant config.log excerpts:" >&2
+        grep -n -A 20 -E 'C\+\+14|conftest.cpp|cannot find|error:' config.log 2>/dev/null \
+          | tail -120 >&2 || true
+        exit 1
+      }
     # configure cached every compiler variable, so make only needs the target
     # flags it cannot infer.
     make -j "$JOBS" all-gcc

@@ -322,8 +322,9 @@ jobs:
         with:
           name: native-musl-toolchain-gcc-configlog-${{ matrix.arch }}
           path: |
-            build/musl-toolchain-native/${{ matrix.target }}/obj_gcc/config.log
-            build/musl-toolchain-native/${{ matrix.target }}/obj_gcc/gcc/config.log
+            build/musl-toolchain-native/${{ matrix.target }}/musl-cross-make/build/${{ matrix.target }}/${{ matrix.target }}/obj_gcc/config.log
+            build/musl-toolchain-native/${{ matrix.target }}/musl-cross-make/build/${{ matrix.target }}/${{ matrix.target }}/obj_gcc/gcc/config.log
+            build/musl-toolchain-native/${{ matrix.target }}/musl-cross-make/build/${{ matrix.target }}/${{ matrix.target }}/obj_gcc/**/config.log
           if-no-files-found: ignore
           retention-days: 3
 
