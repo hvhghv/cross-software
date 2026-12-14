@@ -333,6 +333,43 @@ stage_gcc() {
   write_output gcc_prefix "$prefix"
 }
 
+# Build musl with the compiler produced by the gcc stage and install it into
+# the flat native prefix. The layout matches what a native gcc expects:
+# lib/libc.so, lib/ld-musl-<arch>.so.1 and <target>/include/*.h.
+build_and_install_musl() {
+  local prefix=$1
+  local musl_src="$MCM_ROOT/musl-$MUSL_VERSION"
+  local musl_obj="$BUILD_ROOT/obj_musl"
+  local gcc_prefix="$BUILD_ROOT/stage-gcc"
+  local binutils_prefix="$BUILD_ROOT/stage-binutils"
+
+  [[ -d "$musl_src" ]] || die "musl source not found: $musl_src"
+  rm -rf "$musl_obj"
+  mkdir -p "$musl_obj"
+
+  (
+    cd "$musl_obj"
+    # The native compiler is a target binary, so it runs through binfmt_misc
+    # (registered by the workflow).
+    #
+    # musl must be built shared: the packaged prefix needs libc.so and
+    # ld-musl-<arch>.so.1, and a static-only libc would leave the toolchain
+    # unable to produce ordinary dynamically linked programs.
+    PATH="$gcc_prefix/bin:$binutils_prefix/bin:$binutils_prefix/$TARGET_TRIPLET/bin:$PATH" \
+    CC="$gcc_prefix/bin/$TARGET_TRIPLET-gcc" \
+    CFLAGS="$OPT_FLAGS" \
+      "$musl_src/configure" \
+        --prefix=/usr \
+        --host="$TARGET_TRIPLET" \
+        --build="$BUILD_TRIPLET" \
+        --disable-warnings
+    make -j "$JOBS"
+    # Installing straight into the prefix puts libc.so under lib/ and the
+    # headers under include/, which is what the packaged layout expects.
+    make DESTDIR="$prefix" install
+  )
+}
+
 stage_finish() {
   local src="$MCM_ROOT/gcc-$GCC_VERSION"
   local obj="$BUILD_ROOT/obj_gcc"
@@ -356,6 +393,13 @@ stage_finish() {
       make -j "$JOBS" all-target-libstdc++-v3
     make -j "$JOBS" DESTDIR="$prefix" install-target-libstdc++-v3
   )
+
+  # The native toolchain has to carry its own libc: without it the packaged
+  # prefix has no libc.so, no ld-musl-<arch>.so.1 and no target headers, so
+  # nothing can be compiled or linked with it. musl is built after gcc because
+  # it needs the freshly built compiler, and installed into the flat prefix
+  # where <target>/include and lib/ are expected.
+  build_and_install_musl "$prefix"
 
   local install_prefix
   install_prefix=$(native_install_prefix "$TARGET_TRIPLET")
