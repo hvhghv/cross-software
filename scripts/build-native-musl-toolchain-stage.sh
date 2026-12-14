@@ -78,6 +78,14 @@ fi
 # dynamic, and it is tested through the packaged sysroot.
 HOST_LDFLAGS=${HOST_LDFLAGS:--static}
 
+# gcc's configure compiles and then runs probe programs with the target
+# compiler. Those probes need the same treatment: a dynamically linked probe
+# cannot start because the runner has no /lib/ld-musl-<arch>.so.1, which
+# surfaces as "checking size of int... 0" followed by
+# "cannot compute sizeof (long long)". LDFLAGS_FOR_TARGET is what gcc uses for
+# target-side links, so it has to carry -static as well.
+export LDFLAGS_FOR_TARGET="${LDFLAGS_FOR_TARGET:-$HOST_LDFLAGS}"
+
 # The native compiler has to be able to run on the target, so it is linked
 # against the target musl. gcc/binutils also need a handful of host libraries
 # at build time, which come from the cross toolchain prefix.
@@ -193,6 +201,7 @@ stage_gcc() {
     CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
     BOOT_CFLAGS="$OPT_FLAGS" \
     LDFLAGS="$HOST_LDFLAGS" \
+    LDFLAGS_FOR_TARGET="$HOST_LDFLAGS" \
       "$src/configure" \
         "${CONFIGURE_COMMON[@]}" \
         --enable-languages=c,c++ \
