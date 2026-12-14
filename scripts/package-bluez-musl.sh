@@ -31,9 +31,10 @@ PACKAGE_NAME=${PACKAGE_NAME:-"$SOFTWARE_NAME-$BLUEZ_VERSION-$TARGET_TRIPLET-$LIN
 [[ -x "$INSTALL_PREFIX/bin/btgatt-server" ]] \
   || die "missing btgatt-server: $INSTALL_PREFIX/bin/btgatt-server"
 
-BLUETOOTH_LIB=$(find "$INSTALL_PREFIX/lib" -maxdepth 1 -name 'libbluetooth.so*' \
-  -print -quit 2>/dev/null || true)
-[[ -n "$BLUETOOTH_LIB" ]] || die "missing libbluetooth.so under $INSTALL_PREFIX/lib"
+# Static builds ship libbluetooth.a, dynamic ones libbluetooth.so.N.
+BLUETOOTH_LIB=$(find "$INSTALL_PREFIX/lib" -maxdepth 1 \
+  \( -name 'libbluetooth.so*' -o -name 'libbluetooth.a' \) -print -quit 2>/dev/null || true)
+[[ -n "$BLUETOOTH_LIB" ]] || die "missing libbluetooth under $INSTALL_PREFIX/lib"
 
 PACKAGE_ROOT="$DIST_DIR/$PACKAGE_NAME"
 PACKAGE_FILE="$DIST_DIR/$PACKAGE_NAME.tar.gz"

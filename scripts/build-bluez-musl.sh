@@ -584,9 +584,10 @@ echo "jobs=$JOBS"
   make install
 )
 
-BLUETOOTH_LIB="$INSTALL_PREFIX/lib/libbluetooth.so"
-[[ -e "$BLUETOOTH_LIB" ]] || BLUETOOTH_LIB=$(find "$INSTALL_PREFIX/lib" -maxdepth 1 \
-  -name 'libbluetooth.so*' -print -quit 2>/dev/null || true)
+# A static build installs libbluetooth.a, a dynamic one libbluetooth.so.N,
+# so accept either form.
+BLUETOOTH_LIB=$(find "$INSTALL_PREFIX/lib" -maxdepth 1 \
+  \( -name 'libbluetooth.so*' -o -name 'libbluetooth.a' \) -print -quit 2>/dev/null || true)
 [[ -n "$BLUETOOTH_LIB" && -e "$BLUETOOTH_LIB" ]] \
   || die "libbluetooth was not installed under $INSTALL_PREFIX/lib"
 
@@ -600,6 +601,10 @@ if [[ "${STRIP_BINARIES:-1}" == "1" ]]; then
     -exec "$STRIP" {} + 2>/dev/null || true
   find "$INSTALL_PREFIX/lib" -maxdepth 1 -type f -name '*.so*' \
     -exec "$STRIP" --strip-unneeded {} + 2>/dev/null || true
+  # A static build only produces libbluetooth.a, which libtool archives with
+  # debug info still attached; strip it so the package stays small.
+  find "$INSTALL_PREFIX/lib" -maxdepth 1 -type f -name 'libbluetooth.a' \
+    -exec "$STRIP" --strip-debug {} + 2>/dev/null || true
 fi
 
 cat > "$INSTALL_PREFIX/BUILD_INFO.txt" <<EOF
@@ -611,7 +616,7 @@ linkage=$LINKAGE
 build=$BUILD_TRIPLET
 glib=disabled
 dbus=disabled
-library=libbluetooth.so
+library=$(basename "$BLUETOOTH_LIB")
 tools=btgatt-client btgatt-server hciattach hciconfig hcitool rfcomm ciptool
 cflags=$BLUEZ_CFLAGS
 ldflags=$BLUEZ_LDFLAGS
