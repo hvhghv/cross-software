@@ -127,6 +127,7 @@ jobs:
             libtool \
             pkg-config \
             python3 \
+            python3-docutils \
             qemu-user-static \
             texinfo
 

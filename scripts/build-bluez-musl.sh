@@ -193,6 +193,7 @@ CONFIGURE_FLAGS=(
   --disable-datafiles
   --disable-backtrace
   --disable-test
+  --disable-manpages
   --enable-library
   --enable-tools
   --enable-deprecated
