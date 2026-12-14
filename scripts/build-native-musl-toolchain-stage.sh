@@ -410,6 +410,42 @@ build_and_install_musl() {
   )
 }
 
+# musl only ships the C library headers. Programs that talk to the kernel also
+# need <linux/*.h>, <asm/*.h> and friends, which come from the kernel source's
+# headers_install target. The cross toolchain gets them from musl-cross-make;
+# the native one has to install them itself.
+install_kernel_headers() {
+  local prefix=$1
+  local linux_src="$MCM_ROOT/linux-$LINUX_VERSION"
+  local hdr_obj="$BUILD_ROOT/obj_kernel_headers"
+
+  [[ -d "$linux_src" ]] || die "kernel source not found: $linux_src"
+  rm -rf "$hdr_obj"
+  mkdir -p "$hdr_obj/staged"
+
+  # headers_install is architecture aware: ARCH selects the asm/ directory.
+  local linux_arch
+  case "$TARGET_TRIPLET" in
+    x86_64-*) linux_arch=x86 ;;
+    aarch64-*) linux_arch=arm64 ;;
+    arm-*) linux_arch=arm ;;
+    riscv64-*) linux_arch=riscv ;;
+    *) die "no kernel ARCH mapping for $TARGET_TRIPLET" ;;
+  esac
+
+  make -C "$linux_src" \
+    ARCH="$linux_arch" \
+    O="$hdr_obj" \
+    INSTALL_HDR_PATH="$hdr_obj/staged" \
+    headers_install
+  # Drop the bookkeeping files so they do not end up in the package.
+  find "$hdr_obj/staged/include" \
+    \( -name .install -o -name ..install.cmd \) -exec rm -f {} +
+
+  cp -R "$hdr_obj/staged/include/." "$prefix/include/"
+  echo "installed Linux $LINUX_VERSION headers for $linux_arch into $prefix/include"
+}
+
 stage_finish() {
   local src="$MCM_ROOT/gcc-$GCC_VERSION"
   local obj="$BUILD_ROOT/obj_gcc"
@@ -440,6 +476,7 @@ stage_finish() {
   # it needs the freshly built compiler, and installed into the flat prefix
   # where <target>/include and lib/ are expected.
   build_and_install_musl "$prefix"
+  install_kernel_headers "$prefix"
 
   local install_prefix
   install_prefix=$(native_install_prefix "$TARGET_TRIPLET")
