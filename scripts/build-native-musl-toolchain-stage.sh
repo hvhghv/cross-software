@@ -264,9 +264,7 @@ stage_gcc() {
         --enable-libstdcxx-time=rt \
         --enable-checking=release \
         --enable-tls \
-        --with-sysroot=/ \
         --with-build-sysroot="$CROSS_SYSROOT" \
-        --with-native-system-header-dir=/include \
         "${gcc_flags[@]}"
     make -j "$JOBS" \
       CC="$CROSS_CC" CXX="$CROSS_CXX" \
