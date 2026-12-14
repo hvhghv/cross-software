@@ -365,6 +365,55 @@ PY
   echo "patched Makefile.am to guard libshared-glib"
 }
 
+# src/shared/rap.c includes <glib.h> directly, so it cannot be part of
+# shared_sources: that list feeds both libshared-glib and
+# libshared-mainloop, and the mainloop variant is supposed to be glib free.
+# rap is only consumed by unit/test-rap, which --disable-test already drops.
+patch_makefile_am_rap() {
+  local file="$BLUEZ_SRC/Makefile.am"
+
+  grep -q 'cross-software: drop rap from shared_sources' "$file" && return 0
+
+  python3 - "$file" <<'PY'
+import sys
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as handle:
+    text = handle.read()
+
+marker = "# cross-software: drop rap from shared_sources"
+if marker in text:
+    sys.exit(0)
+
+# rap.h/rap.c/cs-types.h sit at the end of the shared_sources list.
+old = "\t\t\tsrc/shared/rap.h src/shared/rap.c src/shared/cs-types.h\n"
+if old not in text:
+    sys.exit("Makefile.am: rap entry in shared_sources not found")
+
+# The entry is the last one in the list, so the previous line still ends with
+# a backslash. Drop that backslash along with the line to keep the list valid.
+old_with_prev = None
+lines = text.splitlines(keepends=True)
+for index, line in enumerate(lines):
+    if line == old:
+        if index == 0 or not lines[index - 1].rstrip("\n").endswith("\\"):
+            sys.exit("Makefile.am: unexpected rap entry position")
+        lines[index - 1] = lines[index - 1].rstrip("\n").rstrip("\\").rstrip() + "\n"
+        del lines[index]
+        old_with_prev = True
+        break
+
+if not old_with_prev:
+    sys.exit("Makefile.am: rap entry not removed")
+
+lines.insert(0, marker + "\n")
+with open(path, "w", encoding="utf-8") as handle:
+    handle.writelines(lines)
+PY
+
+  echo "patched Makefile.am to drop rap from shared_sources"
+}
+
 patch_configure_ac
 # Makefile.tools is included by Makefile.am, so it has to be edited *before*
 # autoreconf runs: automake inlines its contents into Makefile.in, and editing
@@ -373,6 +422,7 @@ patch_makefile_tools
 # The daemon block lives in Makefile.am itself and is guarded the same way.
 patch_makefile_am
 patch_makefile_am_libshared
+patch_makefile_am_rap
 
 # The shipped configure predates the patch, so it has to be regenerated.
 for command in autoreconf automake autoconf libtoolize; do
