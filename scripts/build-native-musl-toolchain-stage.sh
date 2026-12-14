@@ -355,15 +355,55 @@ build_and_install_musl() {
     # musl must be built shared: the packaged prefix needs libc.so and
     # ld-musl-<arch>.so.1, and a static-only libc would leave the toolchain
     # unable to produce ordinary dynamically linked programs.
+    #
+    # The target assembler has to be pinned explicitly. musl's Makefile calls
+    # a bare "as", and with only the gcc prefix in PATH that resolves to the
+    # host x86_64 assembler, which rejects the target's flags:
+    #
+    #   as: unrecognized option '-EL'
+    #
+    # AS/AR/RANLIB/LD/NM point at the freshly built target binutils instead.
+    # binutils may install them as bin/<target>-<tool> or <target>/bin/<tool>,
+    # so resolve each one individually.
+    resolve_target_tool() {
+      local name=$1
+      for candidate in \
+        "$binutils_prefix/bin/$TARGET_TRIPLET-$name" \
+        "$binutils_prefix/$TARGET_TRIPLET/bin/$name"
+      do
+        [[ -x "$candidate" ]] && { echo "$candidate"; return 0; }
+      done
+      return 1
+    }
+
+    local target_as target_ar target_ranlib target_nm target_ld
+    target_as=$(resolve_target_tool as) || die "native as not found"
+    target_ar=$(resolve_target_tool ar) || die "native ar not found"
+    target_ranlib=$(resolve_target_tool ranlib) || die "native ranlib not found"
+    target_nm=$(resolve_target_tool nm) || die "native nm not found"
+    target_ld=$(resolve_target_tool ld) || die "native ld not found"
+    echo "musl build tools: as=$target_as ld=$target_ld"
+
     PATH="$gcc_prefix/bin:$binutils_prefix/bin:$binutils_prefix/$TARGET_TRIPLET/bin:$PATH" \
     CC="$gcc_prefix/bin/$TARGET_TRIPLET-gcc" \
+    AS="$target_as" \
+    AR="$target_ar" \
+    RANLIB="$target_ranlib" \
+    NM="$target_nm" \
+    LD="$target_ld" \
     CFLAGS="$OPT_FLAGS" \
       "$musl_src/configure" \
         --prefix=/usr \
         --host="$TARGET_TRIPLET" \
         --build="$BUILD_TRIPLET" \
         --disable-warnings
-    make -j "$JOBS"
+    # configure records AS/AR/... in config.mak, but the environment is
+    # exported as well so the make stage cannot fall back to a host tool.
+    PATH="$gcc_prefix/bin:$binutils_prefix/bin:$binutils_prefix/$TARGET_TRIPLET/bin:$PATH" \
+    CC="$gcc_prefix/bin/$TARGET_TRIPLET-gcc" \
+    AS="$target_as" AR="$target_ar" RANLIB="$target_ranlib" \
+    NM="$target_nm" LD="$target_ld" \
+      make -j "$JOBS"
     # Installing straight into the prefix puts libc.so under lib/ and the
     # headers under include/, which is what the packaged layout expects.
     make DESTDIR="$prefix" install
