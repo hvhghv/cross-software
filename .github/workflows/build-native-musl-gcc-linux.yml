@@ -310,6 +310,7 @@ jobs:
         shell: bash
         env:
           TARGET_TRIPLET: ${{ matrix.target }}
+          TOOLCHAIN_FLAVOR: ${{ matrix.flavor }}
           TOOLCHAIN_STAGE: gcc
           CROSS_TOOLCHAIN_ROOT: ${{ github.workspace }}/cross-toolchain
           INPUT_STAGE_ARCHIVE: ${{ github.workspace }}/stage-input/binutils-native-${{ matrix.target }}.tar.zst
