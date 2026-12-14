@@ -414,6 +414,63 @@ PY
   echo "patched Makefile.am to drop rap from shared_sources"
 }
 
+# gdbus/ is bluez's glib-based D-Bus helper library. Its only consumers are
+# bluetoothd and the unit tests, both already disabled, but automake still
+# builds it because noinst_LTLIBRARIES lists it unconditionally.
+patch_makefile_am_gdbus() {
+  local file="$BLUEZ_SRC/Makefile.am"
+
+  grep -q 'cross-software: guard gdbus' "$file" && return 0
+
+  python3 - "$file" <<'PY'
+import sys
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as handle:
+    text = handle.read()
+
+marker = "# cross-software: guard gdbus"
+if marker in text:
+    sys.exit(0)
+
+old_decl = "noinst_LTLIBRARIES += gdbus/libgdbus-internal.la\n"
+new_decl = (
+    marker + "\n"
+    "# gdbus wraps glib's D-Bus support and is only used by the daemon and\n"
+    "# the unit tests.\n"
+    "if GLIB_ENABLED\n"
+    "noinst_LTLIBRARIES += gdbus/libgdbus-internal.la\n"
+    "endif\n"
+)
+if old_decl not in text:
+    sys.exit("Makefile.am: gdbus declaration not found")
+text = text.replace(old_decl, new_decl, 1)
+
+# The definitions span continuation lines, so locate them by assignment name.
+lines = text.splitlines(keepends=True)
+start = None
+for index, line in enumerate(lines):
+    if line.startswith("gdbus_libgdbus_internal_la_SOURCES = "):
+        start = index
+        break
+if start is None:
+    sys.exit("Makefile.am: gdbus definitions not found")
+
+# Consume the assignment and its continuation lines.
+end = start
+while end < len(lines) and lines[end].rstrip("\n").endswith("\\"):
+    end += 1
+
+lines.insert(start, "if GLIB_ENABLED\n")
+lines.insert(end + 2, "endif\n")
+
+with open(path, "w", encoding="utf-8") as handle:
+    handle.writelines(lines)
+PY
+
+  echo "patched Makefile.am to guard gdbus"
+}
+
 patch_configure_ac
 # Makefile.tools is included by Makefile.am, so it has to be edited *before*
 # autoreconf runs: automake inlines its contents into Makefile.in, and editing
@@ -423,6 +480,7 @@ patch_makefile_tools
 patch_makefile_am
 patch_makefile_am_libshared
 patch_makefile_am_rap
+patch_makefile_am_gdbus
 
 # The shipped configure predates the patch, so it has to be regenerated.
 for command in autoreconf automake autoconf libtoolize; do
