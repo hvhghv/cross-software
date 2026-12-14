@@ -55,9 +55,16 @@ else
 fi
 
 SYSROOT=$(run_cc "$CC" -print-sysroot)
+# A native toolchain is configured without --with-sysroot, so gcc reports an
+# empty sysroot and resolves headers and libraries relative to its own prefix.
+# In that case the prefix is the sysroot.
+if [[ -z "$SYSROOT" ]]; then
+  SYSROOT="$TOOLCHAIN_ROOT"
+fi
 SYSROOT=$(realpath "$SYSROOT")
 case "$SYSROOT" in
   "$TOOLCHAIN_ROOT"/*) ;;
+  "$TOOLCHAIN_ROOT") ;;
   *) die "compiler sysroot is not relocatable inside package: $SYSROOT" ;;
 esac
 
