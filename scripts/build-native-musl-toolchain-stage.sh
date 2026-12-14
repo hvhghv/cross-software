@@ -238,8 +238,17 @@ stage_gcc() {
     cd "$obj"
     # The freshly built native binutils must be found before the cross one so
     # that gcc links against the target assembler/linker it just produced.
+    #
+    # gcc/configure probes the host C++ compiler for C++14 support and aborts
+    # when the probe fails. It runs that probe with CXX, which for the target
+    # build is the cross compiler -- but the probe program is then a target
+    # binary that cannot execute on the build machine. Pointing CXX at the
+    # host compiler and passing the cross compiler through CXX_FOR_TARGET
+    # keeps the probe runnable while the target build still uses the cross
+    # toolchain.
     PATH="$binutils_prefix/bin:$binutils_prefix/$TARGET_TRIPLET/bin:$PATH" \
-    CC="$CROSS_CC" CXX="$CROSS_CXX" \
+    CC="$BUILD_CC" CXX="$BUILD_CXX" \
+    CC_FOR_TARGET="$CROSS_CC" CXX_FOR_TARGET="$CROSS_CXX" \
     CC_FOR_BUILD="$BUILD_CC" CXX_FOR_BUILD="$BUILD_CXX" \
     CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
     BOOT_CFLAGS="$OPT_FLAGS" \
@@ -266,18 +275,10 @@ stage_gcc() {
         --enable-tls \
         --with-build-sysroot="$CROSS_SYSROOT" \
         "${gcc_flags[@]}"
-    make -j "$JOBS" \
-      CC="$CROSS_CC" CXX="$CROSS_CXX" \
-      CC_FOR_BUILD="$BUILD_CC" CXX_FOR_BUILD="$BUILD_CXX" \
-      CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
-      LDFLAGS_FOR_TARGET="$HOST_LDFLAGS" \
-      all-gcc
-    make -j "$JOBS" \
-      CC="$CROSS_CC" CXX="$CROSS_CXX" \
-      CC_FOR_BUILD="$BUILD_CC" CXX_FOR_BUILD="$BUILD_CXX" \
-      CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
-      LDFLAGS_FOR_TARGET="$HOST_LDFLAGS" \
-      all-target-libgcc
+    # configure cached every compiler variable, so make only needs the target
+    # flags it cannot infer.
+    make -j "$JOBS" all-gcc
+    make -j "$JOBS" all-target-libgcc
     make -j "$JOBS" DESTDIR="$prefix" install-gcc install-target-libgcc
   )
 
@@ -302,11 +303,9 @@ stage_finish() {
 
   (
     cd "$obj"
+    # Everything was cached by the gcc stage's configure, so only the target
+    # paths that make would not infer need repeating.
     PATH="$binutils_prefix/bin:$binutils_prefix/$TARGET_TRIPLET/bin:$PATH" \
-    CC="$CROSS_CC" CXX="$CROSS_CXX" \
-    CFLAGS="$OPT_FLAGS" CXXFLAGS="$OPT_FLAGS" \
-    CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
-    BOOT_CFLAGS="$OPT_FLAGS" \
       make -j "$JOBS" all-target-libstdc++-v3
     make -j "$JOBS" DESTDIR="$prefix" install-target-libstdc++-v3
   )
