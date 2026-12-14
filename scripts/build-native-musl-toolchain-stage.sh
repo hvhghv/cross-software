@@ -239,16 +239,15 @@ stage_gcc() {
     # The freshly built native binutils must be found before the cross one so
     # that gcc links against the target assembler/linker it just produced.
     #
-    # gcc/configure probes the host C++ compiler for C++14 support and aborts
-    # when the probe fails. It runs that probe with CXX, which for the target
-    # build is the cross compiler -- but the probe program is then a target
-    # binary that cannot execute on the build machine. Pointing CXX at the
-    # host compiler and passing the cross compiler through CXX_FOR_TARGET
-    # keeps the probe runnable while the target build still uses the cross
-    # toolchain.
+    # CC/CXX stay on the cross toolchain: gcc's top-level configure compiles
+    # target programs with them, so they must emit target code. The C++14
+    # probe that gcc/configure runs also uses CXX, and its result is executed
+    # on the build machine -- that works because binfmt_misc plus the musl
+    # loader installed by the workflow let target binaries run, and
+    # LDFLAGS_FOR_TARGET=-static keeps the probe free of a loader dependency.
+    # CC_FOR_BUILD/CXX_FOR_BUILD cover the generators that must run natively.
     PATH="$binutils_prefix/bin:$binutils_prefix/$TARGET_TRIPLET/bin:$PATH" \
-    CC="$BUILD_CC" CXX="$BUILD_CXX" \
-    CC_FOR_TARGET="$CROSS_CC" CXX_FOR_TARGET="$CROSS_CXX" \
+    CC="$CROSS_CC" CXX="$CROSS_CXX" \
     CC_FOR_BUILD="$BUILD_CC" CXX_FOR_BUILD="$BUILD_CXX" \
     CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
     BOOT_CFLAGS="$OPT_FLAGS" \
