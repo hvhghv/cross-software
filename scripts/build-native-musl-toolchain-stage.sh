@@ -102,6 +102,20 @@ BUILD_CXX=${BUILD_CXX:-g++}
 BUILD_LDFLAGS=${BUILD_LDFLAGS:-}
 require_command "$BUILD_CC"
 require_command "$BUILD_CXX"
+
+# gcc/configure re-runs itself in a build.<pid> subdirectory when build != host
+# and drives that nested configure with the *_FOR_BUILD variables. Those have
+# to come from the environment: the values passed on the top-level configure
+# command line are consumed by the outer run only, so the nested run would
+# otherwise fall back to the bare "g++" it finds in PATH and inherit
+# LDFLAGS_FOR_TARGET=-static, which cannot link against the runner's glibc.
+# Exporting an explicit, empty LDFLAGS_FOR_BUILD keeps the build-side probes
+# dynamically linked.
+export CC_FOR_BUILD="${CC_FOR_BUILD:-$BUILD_CC}"
+export CXX_FOR_BUILD="${CXX_FOR_BUILD:-$BUILD_CXX}"
+export CFLAGS_FOR_BUILD="${CFLAGS_FOR_BUILD:-}"
+export CXXFLAGS_FOR_BUILD="${CXXFLAGS_FOR_BUILD:-}"
+export CPPFLAGS_FOR_BUILD="${CPPFLAGS_FOR_BUILD:-}"
 export LDFLAGS_FOR_BUILD="${LDFLAGS_FOR_BUILD:-$BUILD_LDFLAGS}"
 
 # Resolve the host compilers to absolute paths before the cross toolchain is
@@ -117,12 +131,17 @@ BUILD_CXX=$(command -v "$BUILD_CXX")
 # from the log alone.
 echo "build cc=$BUILD_CC ($("$BUILD_CC" -dumpversion 2>/dev/null || echo unknown))"
 echo "build cxx=$BUILD_CXX ($("$BUILD_CXX" -dumpversion 2>/dev/null || echo unknown))"
+# Mirror gcc/configure's probe: it links without -static and runs the result.
 if ! printf 'int main(){return 0;}\n' \
   | "$BUILD_CXX" -x c++ -std=c++14 -o /tmp/build-cxx-probe - 2>/tmp/build-cxx-probe.err
 then
   echo "host C++ compiler cannot build a C++14 program:" >&2
   cat /tmp/build-cxx-probe.err >&2
   die "host C++ compiler is unusable: $BUILD_CXX"
+fi
+if ! /tmp/build-cxx-probe; then
+  echo "host C++ compiler produced a program that does not run" >&2
+  die "host C++ compiler output is not executable: $BUILD_CXX"
 fi
 rm -f /tmp/build-cxx-probe /tmp/build-cxx-probe.err
 echo "host C++14 probe ok"
@@ -245,10 +264,11 @@ stage_gcc() {
     # on the build machine -- that works because binfmt_misc plus the musl
     # loader installed by the workflow let target binaries run, and
     # LDFLAGS_FOR_TARGET=-static keeps the probe free of a loader dependency.
-    # CC_FOR_BUILD/CXX_FOR_BUILD cover the generators that must run natively.
+    # CC_FOR_BUILD/CXX_FOR_BUILD cover the generators that must run natively;
+    # they are exported earlier so gcc's nested build.<pid> configure sees the
+    # same clean values.
     PATH="$binutils_prefix/bin:$binutils_prefix/$TARGET_TRIPLET/bin:$PATH" \
     CC="$CROSS_CC" CXX="$CROSS_CXX" \
-    CC_FOR_BUILD="$BUILD_CC" CXX_FOR_BUILD="$BUILD_CXX" \
     CFLAGS_FOR_TARGET="$OPT_FLAGS" CXXFLAGS_FOR_TARGET="$OPT_FLAGS" \
     BOOT_CFLAGS="$OPT_FLAGS" \
     LDFLAGS_FOR_TARGET="$HOST_LDFLAGS" \

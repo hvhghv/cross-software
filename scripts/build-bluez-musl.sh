@@ -210,8 +210,19 @@ patch_makefile_tools() {
       next
     }
 
+    # bluez 5.88 ships a broken continuation here: the tools/btproxy line is
+    # missing its trailing backslash, so the next line (tools/cltest ...) is
+    # parsed as a separate shell command during "make install" and fails with
+    # "tools/cltest: No such file or directory". Repair the backslash so the
+    # list stays one statement, and drop the test tools that pull in glib via
+    # libshared-mainloop.
+    /^[ \t]*tools\/cltest tools\/oobtest tools\/advtest \\$/ {
+      sub(/[ \t]*\\[ \t]*$/, "", pending)
+      next
+    }
+
     # Per-target assignments, including continuation lines.
-    /^(tools_(mpris_proxy|btiotest|bneptest|gatt_service|sdptool)|profiles_iap_iapd)_(SOURCES|LDADD) = / {
+    /^(tools_(mpris_proxy|btiotest|bneptest|gatt_service|sdptool|cltest|oobtest|advtest)|profiles_iap_iapd)_(SOURCES|LDADD) = / {
       skip = 1
     }
     /^bin_PROGRAMS \+= tools\/meshctl$/ {
@@ -239,6 +250,11 @@ patch_makefile_tools() {
     END { flush() }
   ' "$file" > "$file.tmp"
   mv "$file.tmp" "$file"
+
+  # bluez 5.88 has a missing line continuation on the btproxy line of the
+  # noinst_PROGRAMS list. Once the following cltest line is removed the list
+  # would end there, silently dropping the remaining tools. Restore it.
+  sed -i 's|^\([[:space:]]*tools/btsnoop tools/btproxy\)[[:space:]]*$|\1 \\|' "$file"
 
   printf '%s\n' '# cross-software: drop glib/dbus tools' | cat - "$file" > "$file.tmp"
   mv "$file.tmp" "$file"
