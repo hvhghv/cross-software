@@ -26,6 +26,7 @@
 编译源代码放置在 `archive/` 里：
 
 - `bash-5.3.tar.gz`：Bash 5.3 源码；官方补丁保存在 `patches/bash-5.3/`。
+- `bluez-5.88.tar.xz`
 - `busybox-1.38.0.tar.bz2`
 - `dhcpcd-10.5.0.tar.xz`
 - `dropbear-2026.92.tar.bz2`
@@ -118,6 +119,7 @@ v<版本号>-<软件名>
 - `v2.12-wpa_supplicant`：只触发 wpa_supplicant workflow，并发布四架构的动态/静态产物。
 - `v1.7.2-dtc`：只触发 DTC workflow，并发布四架构的 static/dynamic 产物。
 - `v1.9.27-haveged`：只触发 haveged workflow，并发布四架构的 static/dynamic 产物。
+- `v5.88-bluez`：只触发 bluez workflow，并发布四架构无 glib/dbus 的 static/dynamic 产物。
 - `v15.1.0-musl-gcc`：构建并发布本仓库的四架构 musl 交叉工具链。
 - `v15.1.0-musl-gcc-native`：构建并发布三架构 musl 原生（自举）工具链。
 
@@ -171,6 +173,22 @@ static 构建保持 Dropbear 默认值（`STATIC=1` 时 configure 会跳过整�
 与 dropbear、tftpd 不同，haveged 的启动脚本**随包发布**而不是仅作为可选 overlay：没有它守护进程不会启动，熵池问题依旧存在。包内路径与目标机根文件系统一致，直接解包到 `/` 即可生效。仓库中的 `etc/haveged/` 既是打包来源，也可单独取用。
 
 `S10haveged` 的编号 `S10` 让它在 `rcS` 中早于 `S95dropbear` 启动，脚本会在启动后轮询 `/proc/sys/kernel/random/entropy_avail`，等熵池达到 256 位再返回，确保后续 host key 生成不会阻塞。支持 `start`、`stop`、`restart`、`status`，可用 `HAVEGED_BIN`、`HAVEGED_PIDFILE`、`HAVEGED_ARGS` 覆盖默认值。
+
+### bluez（无 glib/dbus 的 GATT 库）
+
+bluez 默认要求 `glib-2.0` 和 `dbus-1`，但 GATT 协议栈和自带 mainloop 实现并不使用它们：`src/shared/` 下的 `att.c`、`gatt-helpers.c`、`gatt-client.c`、`gatt-server.c`、`gatt-db.c`、`gap.c` 以及 `io-mainloop.c`、`mainloop.c`、`timeout-mainloop.c` 全部是纯 C，`lib/libbluetooth.la` 同样如此。只有守护进程、它的插件和 `libshared-glib` 变体依赖 glib/dbus。
+
+`build bluez linux musl` workflow（`.github/workflows/build-bluez-linux-musl.yml`）因此构建一个**完全不含 glib/dbus** 的裁剪版本：构建脚本在解包后用 Python 改写 `configure.ac`，把两处无条件的 `PKG_CHECK_MODULES` 和三个 D-Bus 目录检查改为受 `--disable-glib` / `--disable-dbus` 控制，再执行 `autoreconf -fi` 重新生成 `configure`。之所以不用 patch 文件，是因为 tarball 自带预生成的 `configure`，重新生成比维护补丁更稳。
+
+每个目标生成 dynamic 和 static 两种 `bluez-5.88-<目标平台>-<dynamic|static>.tar.gz`，包内包含：
+
+- `lib/libbluetooth.so`（`--enable-library`）
+- `bin/btgatt-client`、`bin/btgatt-server`（GATT 客户端/服务端）
+- `bin/hciattach`、`bin/hciconfig`、`bin/hcitool`、`bin/rfcomm`、`bin/ciptool`（`--enable-deprecated`）
+
+关闭的组件包括 systemd、udev、cups、obex、mesh、midi、nfc 以及全部音频 profile（a2dp/avrcp/bap/bass/mcp/ccp/vcp/micp/csip/tmap/gmap/asha/hfp）和 monitor/client，这些都需要 glib 或 dbus。CI 在打包前用 `readelf -d` 确认 `libbluetooth.so` 和两个 GATT 工具都没有 `libglib`/`libdbus`/`libgio` 依赖，并用 QEMU 运行工具验证可用性。
+
+dynamic 构建沿用与 Dropbear、haveged 相同的 PIE + 部分 RELRO 策略（`-fPIE -pie -Wl,-z,relro`，不含 `-z now`）；static 构建用 `--disable-shared` 产出静态库和静态工具。
 
 wpa_supplicant workflow 可通过 `workflow_dispatch` 手动触发；只有 `v2.12-wpa_supplicant` tag 会创建 GitHub Release。每个目标同时生成 dynamic 和 static 两种 `wpa_supplicant-2.12-<目标平台>-<dynamic|static>.tar.gz`，包内包含：
 

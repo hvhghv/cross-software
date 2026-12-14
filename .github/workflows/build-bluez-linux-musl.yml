@@ -1,0 +1,372 @@
+name: build bluez linux musl
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - '*-bluez'
+    paths:
+      - '.github/workflows/build-bluez-linux-musl.yml'
+      - 'archive/bluez-5.88.tar.xz'
+      - 'scripts/build-bluez-musl.sh'
+      - 'scripts/package-bluez-musl.sh'
+  pull_request:
+    paths:
+      - '.github/workflows/build-bluez-linux-musl.yml'
+      - 'archive/bluez-5.88.tar.xz'
+      - 'scripts/build-bluez-musl.sh'
+      - 'scripts/package-bluez-musl.sh'
+
+permissions:
+  contents: read
+
+env:
+  SOFTWARE_NAME: bluez
+  BLUEZ_VERSION: '5.88'
+  MUSL_RELEASE_BASE: https://github.com/hvhghv/cross-software/releases/download/v15.1.0-musl-gcc
+
+jobs:
+  build-bluez-linux-musl:
+    name: bluez / ${{ matrix.target }} / ${{ matrix.linkage }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-linux-musl
+            toolchain_asset: musl-toolchain-x86_64-lto-nodebug.tar.gz
+            qemu_runner: ''
+            linkage: dynamic
+          - arch: x86_64
+            target: x86_64-linux-musl
+            toolchain_asset: musl-toolchain-x86_64-lto-nodebug.tar.gz
+            qemu_runner: ''
+            linkage: static
+          - arch: arm
+            target: arm-linux-musleabi
+            toolchain_asset: musl-toolchain-arm-lto-nodebug.tar.gz
+            qemu_runner: qemu-arm-static
+            linkage: dynamic
+          - arch: arm
+            target: arm-linux-musleabi
+            toolchain_asset: musl-toolchain-arm-lto-nodebug.tar.gz
+            qemu_runner: qemu-arm-static
+            linkage: static
+          - arch: aarch64
+            target: aarch64-linux-musl
+            toolchain_asset: musl-toolchain-aarch64-lto-nodebug.tar.gz
+            qemu_runner: qemu-aarch64-static
+            linkage: dynamic
+          - arch: aarch64
+            target: aarch64-linux-musl
+            toolchain_asset: musl-toolchain-aarch64-lto-nodebug.tar.gz
+            qemu_runner: qemu-aarch64-static
+            linkage: static
+          - arch: riscv64
+            target: riscv64-linux-musl
+            toolchain_asset: musl-toolchain-riscv64-lto-nodebug.tar.gz
+            qemu_runner: qemu-riscv64-static
+            linkage: dynamic
+          - arch: riscv64
+            target: riscv64-linux-musl
+            toolchain_asset: musl-toolchain-riscv64-lto-nodebug.tar.gz
+            qemu_runner: qemu-riscv64-static
+            linkage: static
+
+    steps:
+      - name: Validate bluez release tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          case "$tag" in
+            *-bluez) ;;
+            *)
+              echo "This workflow only releases bluez tags, got: $tag" >&2
+              exit 1
+              ;;
+          esac
+          version="${tag%-bluez}"
+          version="${version#v}"
+          if [ "$version" != "$BLUEZ_VERSION" ]; then
+            echo "Tag version $version does not match BLUEZ_VERSION=$BLUEZ_VERSION" >&2
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Restore musl toolchain cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/musl-toolchains/${{ matrix.target }}
+          key: musl-toolchain-${{ runner.os }}-${{ matrix.target }}-${{ matrix.toolchain_asset }}
+
+      - name: Install host dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf \
+            automake \
+            binutils \
+            bison \
+            build-essential \
+            bzip2 \
+            ca-certificates \
+            curl \
+            file \
+            flex \
+            libtool \
+            pkg-config \
+            python3 \
+            qemu-user-static \
+            texinfo
+
+      - name: Verify offline source archives
+        shell: bash
+        run: sha256sum --ignore-missing -c archive/SHA256SUMS
+
+      - name: Install musl cross toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          target='${{ matrix.target }}'
+          asset='${{ matrix.toolchain_asset }}'
+          toolchain_dir="$GITHUB_WORKSPACE/.cache/musl-toolchains/$target"
+          archive="$RUNNER_TEMP/$asset"
+
+          gcc_path=
+          if [ -d "$toolchain_dir" ]; then
+            gcc_path=$(find "$toolchain_dir" -type f -name "${target}-gcc" -print -quit)
+          fi
+
+          if [ -n "$gcc_path" ]; then
+            echo "using cached musl toolchain from $toolchain_dir"
+          else
+            rm -rf "$toolchain_dir"
+            mkdir -p "$toolchain_dir"
+            curl -L --fail --retry 5 --retry-all-errors --connect-timeout 30 \
+              -o "$archive" "$MUSL_RELEASE_BASE/$asset"
+            test -s "$archive"
+            checksum_file="$RUNNER_TEMP/musl-toolchain-SHA256SUMS"
+            curl -L --fail --retry 5 --retry-all-errors --connect-timeout 30 \
+              -o "$checksum_file" "$MUSL_RELEASE_BASE/SHA256SUMS"
+            awk -v asset="$asset" '$2 == asset { print; found=1 } END { exit !found }' \
+              "$checksum_file" > "$archive.sha256"
+            (
+              cd "$RUNNER_TEMP"
+              sha256sum -c "$(basename "$archive.sha256")"
+            )
+            tar -xzf "$archive" -C "$toolchain_dir"
+          fi
+
+          gcc_path=$(find "$toolchain_dir" -type f -name "${target}-gcc" -print -quit)
+          if [ -z "$gcc_path" ]; then
+            echo "${target}-gcc not found in $asset" >&2
+            find "$toolchain_dir" -maxdepth 4 -type f -name '*-gcc' >&2
+            exit 1
+          fi
+
+          bin_dir=$(dirname "$gcc_path")
+          root_dir=$(dirname "$bin_dir")
+          sysroot=$("$gcc_path" -print-sysroot)
+          if [ -z "$sysroot" ] || [ ! -d "$sysroot" ]; then
+            sysroot="$root_dir/$target"
+          fi
+          if [ ! -d "$sysroot" ]; then
+            echo "musl sysroot not found for $target" >&2
+            find "$root_dir" -maxdepth 2 -type d >&2
+            exit 1
+          fi
+
+          echo "$bin_dir" >> "$GITHUB_PATH"
+          {
+            echo "MUSL_CC=$gcc_path"
+            echo "MUSL_AR=$bin_dir/$target-ar"
+            echo "MUSL_RANLIB=$bin_dir/$target-ranlib"
+            echo "MUSL_STRIP=$bin_dir/$target-strip"
+            echo "MUSL_SYSROOT=$sysroot"
+          } >> "$GITHUB_ENV"
+
+          "$gcc_path" --version
+          echo "sysroot=$sysroot"
+
+      - name: Build bluez
+        id: build
+        shell: bash
+        env:
+          TARGET_TRIPLET: ${{ matrix.target }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          LINKAGE: ${{ matrix.linkage }}
+          JOBS: 2
+        run: bash scripts/build-bluez-musl.sh
+
+      - name: Verify library and tool linkage
+        shell: bash
+        env:
+          LINKAGE: ${{ matrix.linkage }}
+          BLUETOOTH_LIB: ${{ steps.build.outputs.bluetooth_lib }}
+          INSTALL_PREFIX: ${{ steps.build.outputs.install_prefix }}
+        run: |
+          set -euo pipefail
+          file "$BLUETOOTH_LIB" | tee lib.file
+          if [ "$LINKAGE" = static ]; then
+            grep -Eqi 'statically linked' lib.file
+          else
+            grep -qi 'dynamically linked' lib.file
+          fi
+
+          for tool in btgatt-client btgatt-server; do
+            file "$INSTALL_PREFIX/bin/$tool" | tee tool.file
+            if [ "$LINKAGE" = static ]; then
+              grep -Eqi 'statically linked|static-pie linked' tool.file
+            else
+              grep -qi 'dynamically linked' tool.file
+            fi
+          done
+
+      - name: Verify no glib or dbus dependency
+        shell: bash
+        env:
+          BLUETOOTH_LIB: ${{ steps.build.outputs.bluetooth_lib }}
+          INSTALL_PREFIX: ${{ steps.build.outputs.install_prefix }}
+        run: |
+          set -euo pipefail
+          # The whole point of this build is that neither library is needed.
+          for binary in "$BLUETOOTH_LIB" \
+            "$INSTALL_PREFIX/bin/btgatt-client" \
+            "$INSTALL_PREFIX/bin/btgatt-server"
+          do
+            if readelf -d "$binary" 2>/dev/null | grep -Eqi 'libglib|libdbus|libgio'; then
+              echo "$binary still depends on glib or dbus" >&2
+              readelf -d "$binary" >&2
+              exit 1
+            fi
+          done
+          echo "no glib/dbus dependencies found"
+
+      - name: Run smoke tests
+        shell: bash
+        env:
+          LINKAGE: ${{ matrix.linkage }}
+          TARGET_TRIPLET: ${{ matrix.target }}
+          QEMU_RUNNER: ${{ matrix.qemu_runner }}
+          INSTALL_PREFIX: ${{ steps.build.outputs.install_prefix }}
+        run: |
+          set -euo pipefail
+
+          read_interpreter() {
+            LC_ALL=C readelf -l "$1" \
+              | sed -n 's|.*program interpreter: \([^]]*\)\].*|\1|p' \
+              | head -n 1
+          }
+
+          run_root="${RUNNER_TEMP:-/tmp}/musl-run-root-$TARGET_TRIPLET-$LINKAGE"
+          rm -rf "$run_root"
+          mkdir -p "$run_root/lib" "$run_root/usr/lib"
+
+          libc_source=
+          if [ -d "${MUSL_SYSROOT:-}/lib" ]; then
+            cp -a "$MUSL_SYSROOT/lib/." "$run_root/lib/"
+            libc_source=$(find "$MUSL_SYSROOT" -path '*/lib/libc.so' -print -quit)
+          fi
+          if [ -d "${MUSL_SYSROOT:-}/usr/lib" ]; then
+            cp -a "$MUSL_SYSROOT/usr/lib/." "$run_root/usr/lib/"
+          fi
+          # The tools link against the freshly built libbluetooth.
+          cp -a "$INSTALL_PREFIX/lib/." "$run_root/lib/" 2>/dev/null || true
+
+          run_target() {
+            local binary=$1
+            shift
+            local interp
+            interp=$(read_interpreter "$binary" || true)
+            if [ -n "$QEMU_RUNNER" ]; then
+              if [ -n "$interp" ]; then
+                "$QEMU_RUNNER" -L "$run_root" "$binary" "$@"
+              else
+                "$QEMU_RUNNER" "$binary" "$@"
+              fi
+            elif [ -n "$interp" ]; then
+              if [ -n "$libc_source" ]; then
+                mkdir -p "$run_root$(dirname "$interp")"
+                rm -f "$run_root$interp"
+                cp -L "$libc_source" "$run_root$interp"
+              fi
+              "$run_root$interp" --library-path "$run_root/lib:$run_root/usr/lib" \
+                "$binary" "$@"
+            else
+              "$binary" "$@"
+            fi
+          }
+
+          # Both tools print usage and exit non-zero when run without
+          # arguments, so only the output is asserted.
+          for tool in btgatt-client btgatt-server; do
+            set +e
+            run_target "$INSTALL_PREFIX/bin/$tool" > "$tool.out" 2>&1
+            set -e
+            cat "$tool.out"
+            grep -Eqi 'usage|btgatt' "$tool.out"
+          done
+
+      - name: Package bluez
+        id: package
+        shell: bash
+        env:
+          TARGET_TRIPLET: ${{ matrix.target }}
+          LINKAGE: ${{ matrix.linkage }}
+          INSTALL_PREFIX: ${{ steps.build.outputs.install_prefix }}
+        run: bash scripts/package-bluez-musl.sh
+
+      - name: Upload bluez artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bluez-${{ env.BLUEZ_VERSION }}-${{ matrix.target }}-${{ matrix.linkage }}
+          path: |
+            ${{ steps.package.outputs.package_file }}
+            ${{ steps.package.outputs.checksum_file }}
+          if-no-files-found: error
+
+  release-bluez:
+    name: release / bluez
+    runs-on: ubuntu-22.04
+    needs:
+      - build-bluez-linux-musl
+    if: startsWith(github.ref, 'refs/tags/') && endsWith(github.ref_name, '-bluez')
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download bluez artifacts from this run
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bluez-${{ env.BLUEZ_VERSION }}-*
+          merge-multiple: true
+          path: release-artifacts
+
+      - name: Generate combined checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-artifacts
+          rm -f SHA256SUMS
+          sha256sum *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish bluez release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          files: |
+            release-artifacts/*.tar.gz
+            release-artifacts/SHA256SUMS
+          fail_on_unmatched_files: true

@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+resolve_tool() {
+  local tool=$1
+  if [[ "$tool" == */* ]]; then
+    [[ -x "$tool" ]] || die "tool is not executable: $tool"
+    printf '%s\n' "$tool"
+    return
+  fi
+
+  command -v "$tool" || die "tool not found in PATH: $tool"
+}
+
+require_command() {
+  command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
+}
+
+write_output() {
+  local key=$1
+  local value=$2
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    printf '%s=%s\n' "$key" "$value" >> "$GITHUB_OUTPUT"
+  fi
+}
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+
+SOFTWARE_NAME=${SOFTWARE_NAME:-bluez}
+BLUEZ_VERSION=${BLUEZ_VERSION:-5.88}
+TARGET_TRIPLET=${TARGET_TRIPLET:?TARGET_TRIPLET is required}
+TARGET_ARCH=${TARGET_ARCH:-$TARGET_TRIPLET}
+LINKAGE=${LINKAGE:-static}
+JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
+
+case "$LINKAGE" in
+  static|dynamic) ;;
+  *) die "LINKAGE must be static or dynamic, got: $LINKAGE" ;;
+esac
+
+ARCHIVE_DIR=${ARCHIVE_DIR:-"$REPO_ROOT/archive"}
+BUILD_ROOT=${BUILD_ROOT:-"$REPO_ROOT/build/$SOFTWARE_NAME-$BLUEZ_VERSION-$TARGET_TRIPLET-$LINKAGE"}
+SRC_ROOT="$BUILD_ROOT/src"
+INSTALL_PREFIX="$BUILD_ROOT/install"
+
+BLUEZ_ARCHIVE="$ARCHIVE_DIR/bluez-$BLUEZ_VERSION.tar.xz"
+
+[[ -f "$BLUEZ_ARCHIVE" ]] || die "missing bluez archive: $BLUEZ_ARCHIVE"
+
+if command -v sha256sum >/dev/null 2>&1 && [[ -f "$ARCHIVE_DIR/SHA256SUMS" ]]; then
+  (cd "$REPO_ROOT" && sha256sum --ignore-missing -c archive/SHA256SUMS)
+fi
+
+rm -rf "$BUILD_ROOT"
+mkdir -p "$SRC_ROOT" "$INSTALL_PREFIX"
+
+tar -xf "$BLUEZ_ARCHIVE" -C "$SRC_ROOT"
+BLUEZ_SRC="$SRC_ROOT/bluez-$BLUEZ_VERSION"
+[[ -d "$BLUEZ_SRC" ]] || die "extracted bluez source not found: $BLUEZ_SRC"
+
+CC=$(resolve_tool "${MUSL_CC:-$TARGET_TRIPLET-gcc}")
+AR=$(resolve_tool "${MUSL_AR:-$TARGET_TRIPLET-ar}")
+RANLIB=$(resolve_tool "${MUSL_RANLIB:-$TARGET_TRIPLET-ranlib}")
+STRIP=$(resolve_tool "${MUSL_STRIP:-$TARGET_TRIPLET-strip}")
+
+export CC AR RANLIB
+BUILD_TRIPLET=${BUILD_TRIPLET:-$(sh "$BLUEZ_SRC/build-aux/config.guess" 2>/dev/null \
+  || sh "$BLUEZ_SRC/config.guess")}
+COMMON_CFLAGS=${COMMON_CFLAGS:--Os -pipe}
+BLUEZ_CFLAGS=${BLUEZ_CFLAGS:-$COMMON_CFLAGS}
+BLUEZ_LDFLAGS=${BLUEZ_LDFLAGS:-}
+CONFIGURE_LINK_FLAGS=()
+
+# bluez requires glib-2.0 and dbus-1 unconditionally, which blocks embedded
+# builds even though the GATT stack and the mainloop implementation do not use
+# either. The tarball ships a pre-generated configure, so the checks are
+# rewritten in configure.ac and the script regenerated with autoreconf.
+#
+# The substitution keeps the original PKG_CHECK_MODULES lines intact but wraps
+# them in a shell conditional that --disable-glib/--disable-dbus can turn off.
+# The three D-Bus directory lookups get the same treatment, otherwise configure
+# still aborts with "D-Bus configuration directory is required".
+patch_configure_ac() {
+  local file="$BLUEZ_SRC/configure.ac"
+
+  grep -q 'cross-software: glib/dbus optional' "$file" && return 0
+
+  # Replace the two unconditional pkg-config checks with a guarded block.
+  python3 - "$file" <<'PY'
+import sys
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as handle:
+    text = handle.read()
+
+marker = "# cross-software: glib/dbus optional"
+if marker in text:
+    sys.exit(0)
+
+old = """PKG_CHECK_MODULES(GLIB, glib-2.0 >= 2.36)
+PKG_CHECK_MODULES(DBUS, dbus-1 >= 1.10)"""
+
+new = """# cross-software: glib/dbus optional
+# The daemon, its plugins and libshared-glib need glib and dbus. The GATT
+# stack, the mainloop implementation and libbluetooth.la do not, so allow
+# embedded builds to disable both and still produce the libraries and tools.
+AC_ARG_ENABLE([glib],
+        AS_HELP_STRING([--disable-glib],
+                [build without glib (GATT library and tools only)]),
+        [enable_glib=${enableval}], [enable_glib=yes])
+AC_ARG_ENABLE([dbus],
+        AS_HELP_STRING([--disable-dbus],
+                [build without dbus (GATT library and tools only)]),
+        [enable_dbus=${enableval}], [enable_dbus=yes])
+AS_IF([test "x${enable_glib}" = "xyes"],
+        [PKG_CHECK_MODULES(GLIB, glib-2.0 >= 2.36)])
+AS_IF([test "x${enable_dbus}" = "xyes"],
+        [PKG_CHECK_MODULES(DBUS, dbus-1 >= 1.10)])
+AM_CONDITIONAL(GLIB_ENABLED, test "x${enable_glib}" = "xyes")
+AM_CONDITIONAL(DBUS_ENABLED, test "x${enable_dbus}" = "xyes")"""
+
+if old not in text:
+    sys.exit("configure.ac: glib/dbus check block not found")
+
+text = text.replace(old, new, 1)
+
+# The three D-Bus directory lookups abort when dbus is absent.
+for var in ("path_dbusconfdir", "path_dbussystembusdir", "path_dbussessionbusdir"):
+    old_abort = 'if (test -z "${%s}"); then' % var
+    new_abort = ('if (test -z "${%s}" && \\\n'
+                 '            test "x${enable_dbus}" = "xyes"); then') % var
+    if old_abort not in text:
+        sys.exit("configure.ac: %s abort check not found" % var)
+    text = text.replace(old_abort, new_abort, 1)
+
+with open(path, "w", encoding="utf-8") as handle:
+    handle.write(text)
+PY
+
+  echo "patched configure.ac for optional glib/dbus"
+}
+
+patch_configure_ac
+
+# The shipped configure predates the patch, so it has to be regenerated.
+for command in autoreconf automake autoconf libtoolize; do
+  require_command "$command"
+done
+(
+  cd "$BLUEZ_SRC"
+  autoreconf -fi >/dev/null 2>&1 || autoreconf -fi
+)
+
+# Only the parts that do not need glib or dbus are kept: the GATT stack, the
+# self-contained mainloop, libbluetooth.la and the command line tools.
+CONFIGURE_FLAGS=(
+  --build="$BUILD_TRIPLET"
+  --host="$TARGET_TRIPLET"
+  --prefix="$INSTALL_PREFIX"
+  --disable-glib
+  --disable-dbus
+  --disable-systemd
+  --disable-udev
+  --disable-cups
+  --disable-obex
+  --disable-mesh
+  --disable-midi
+  --disable-nfc
+  --disable-a2dp
+  --disable-avrcp
+  --disable-network
+  --disable-hid
+  --disable-hog
+  --disable-bap
+  --disable-bass
+  --disable-mcp
+  --disable-ccp
+  --disable-vcp
+  --disable-micp
+  --disable-csip
+  --disable-tmap
+  --disable-gmap
+  --disable-asha
+  --disable-hfp
+  --disable-monitor
+  --disable-client
+  --disable-datafiles
+  --disable-backtrace
+  --disable-test
+  --enable-library
+  --enable-tools
+  --enable-deprecated
+  --with-dbusconfdir=/etc/dbus-1
+  --with-dbussystembusdir=/usr/share/dbus-1/system-services
+  --with-dbussessionbusdir=/usr/share/dbus-1/services
+)
+
+# The GATT tools and libbluetooth.la are plain C, but they still have to be
+# linked the way the caller asked for. musl's dynamic loader only accepts PIE
+# executables, and full RELRO faults in do_relocs before main() on kernels
+# that map r-x segments read-only, so dynamic builds keep PIE and skip
+# BIND_NOW.
+if [[ "$LINKAGE" == static ]]; then
+  CONFIGURE_LINK_FLAGS=(--enable-static --disable-shared)
+  BLUEZ_LDFLAGS="$BLUEZ_LDFLAGS -static"
+else
+  CONFIGURE_LINK_FLAGS=(--disable-static --enable-shared)
+  BLUEZ_CFLAGS="$BLUEZ_CFLAGS -fPIE"
+  BLUEZ_LDFLAGS="$BLUEZ_LDFLAGS -pie -Wl,-z,relro"
+fi
+
+echo "software=$SOFTWARE_NAME"
+echo "version=$BLUEZ_VERSION"
+echo "target=$TARGET_TRIPLET"
+echo "arch=$TARGET_ARCH"
+echo "linkage=$LINKAGE"
+echo "build=$BUILD_TRIPLET"
+echo "cc=$CC"
+echo "jobs=$JOBS"
+
+(
+  cd "$BLUEZ_SRC"
+  CFLAGS="$BLUEZ_CFLAGS" LDFLAGS="$BLUEZ_LDFLAGS" \
+    ./configure "${CONFIGURE_FLAGS[@]}" "${CONFIGURE_LINK_FLAGS[@]}"
+
+  make -j "$JOBS"
+  make install
+)
+
+BLUETOOTH_LIB="$INSTALL_PREFIX/lib/libbluetooth.so"
+[[ -e "$BLUETOOTH_LIB" ]] || BLUETOOTH_LIB=$(find "$INSTALL_PREFIX/lib" -maxdepth 1 \
+  -name 'libbluetooth.so*' -print -quit 2>/dev/null || true)
+[[ -n "$BLUETOOTH_LIB" && -e "$BLUETOOTH_LIB" ]] \
+  || die "libbluetooth was not installed under $INSTALL_PREFIX/lib"
+
+# The GATT tools are the reason this build exists; make sure they landed.
+for tool in btgatt-client btgatt-server; do
+  [[ -x "$INSTALL_PREFIX/bin/$tool" ]] || die "$tool was not installed"
+done
+
+if [[ "${STRIP_BINARIES:-1}" == "1" ]]; then
+  find "$INSTALL_PREFIX/bin" -maxdepth 1 -type f -perm -u+x \
+    -exec "$STRIP" {} + 2>/dev/null || true
+  find "$INSTALL_PREFIX/lib" -maxdepth 1 -type f -name '*.so*' \
+    -exec "$STRIP" --strip-unneeded {} + 2>/dev/null || true
+fi
+
+cat > "$INSTALL_PREFIX/BUILD_INFO.txt" <<EOF
+software=$SOFTWARE_NAME
+version=$BLUEZ_VERSION
+target=$TARGET_TRIPLET
+arch=$TARGET_ARCH
+linkage=$LINKAGE
+build=$BUILD_TRIPLET
+glib=disabled
+dbus=disabled
+library=libbluetooth.so
+tools=btgatt-client btgatt-server hciattach hciconfig hcitool rfcomm ciptool
+cflags=$BLUEZ_CFLAGS
+ldflags=$BLUEZ_LDFLAGS
+EOF
+
+write_output install_prefix "$INSTALL_PREFIX"
+write_output bluetooth_lib "$BLUETOOTH_LIB"
+
+echo "installed to $INSTALL_PREFIX"
