@@ -311,6 +311,7 @@ stage_gcc() {
         --enable-libstdcxx-time=rt \
         --enable-checking=release \
         --enable-tls \
+        --disable-fixincludes \
         --with-build-sysroot="$CROSS_SYSROOT" \
         "${gcc_flags[@]}" \
       || {
