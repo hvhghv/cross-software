@@ -594,6 +594,24 @@ echo "jobs=$JOBS"
 
 (
   cd "$BLUEZ_SRC"
+
+  # libtool consumes -static from LDFLAGS in --mode=link and drops it from the
+  # real compiler invocation, so the tools come out dynamically linked even
+  # though the library is static. A CCLD wrapper re-adds it at the point where
+  # the actual link happens. The real compiler path is baked in because CC is
+  # reassigned to the wrapper below.
+  if [[ "$LINKAGE" == static ]]; then
+    CCLD_WRAPPER="$BUILD_ROOT/ccld-static.sh"
+    mkdir -p "$BUILD_ROOT"
+    {
+      printf '#!/bin/sh\n'
+      printf 'exec "%s" -static "$@"\n' "$CC"
+    } > "$CCLD_WRAPPER"
+    chmod +x "$CCLD_WRAPPER"
+    export CC="$CCLD_WRAPPER"
+    export CCLD="$CCLD_WRAPPER"
+  fi
+
   CFLAGS="$BLUEZ_CFLAGS" LDFLAGS="$BLUEZ_LDFLAGS" \
     ./configure "${CONFIGURE_FLAGS[@]}" "${CONFIGURE_LINK_FLAGS[@]}"
 
