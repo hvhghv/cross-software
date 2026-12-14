@@ -501,18 +501,24 @@ stage_finish() {
 
   # ld resolves its default search directories relative to its own location.
   # A riscv64 ld invoked as <prefix>/riscv64-linux-musl/bin/ld looks in
-  # <prefix>/riscv64-linux-musl/lib, not <prefix>/lib, and then fails with
-  # "cannot find crt1.o". That directory already exists because libstdc++
-  # installs into it, so a symlink cannot replace it; copy the C runtime
-  # objects there instead.
+  # <prefix>/riscv64-linux-musl/lib, not <prefix>/lib, so it finds neither the
+  # C runtime objects nor the libraries:
+  #
+  #   ld: cannot find crt1.o: No such file or directory
+  #   ld: cannot find -lstdc++: No such file or directory
+  #
+  # That directory already exists because libstdc++ installs into it, so a
+  # symlink cannot replace it. Link every file from lib/ into it instead.
   local target_lib="$install_prefix/$TARGET_TRIPLET/lib"
-  if [[ -d "$target_lib" && ! -e "$target_lib/crt1.o" ]]; then
-    cp -a "$install_prefix/lib"/crt*.o "$target_lib/" 2>/dev/null || true
-    cp -a "$install_prefix/lib"/Scrt1.o "$target_lib/" 2>/dev/null || true
-    cp -a "$install_prefix/lib"/libc.so "$target_lib/" 2>/dev/null || true
-    cp -a "$install_prefix/lib"/ld-musl-*.so.1 "$target_lib/" 2>/dev/null || true
+  if [[ -d "$target_lib" ]]; then
+    for entry in "$install_prefix/lib"/*; do
+      [[ -e "$entry" ]] || continue
+      name=$(basename "$entry")
+      [[ -e "$target_lib/$name" ]] && continue
+      ln -sfn "../../lib/$name" "$target_lib/$name"
+    done
   fi
-  echo "target lib: $target_lib crt1.o=$([[ -e "$target_lib/crt1.o" ]] && echo yes || echo no)"
+  echo "target lib: $target_lib crt1.o=$([[ -e "$target_lib/crt1.o" ]] && echo yes || echo no) libc.so=$([[ -e "$target_lib/libc.so" ]] && echo yes || echo no)"
 
   # A native toolchain is flat: bin/, lib/, include/, libexec/ and the target
   # headers live directly under the prefix.
