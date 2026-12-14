@@ -497,6 +497,15 @@ stage_finish() {
       esac
       ln -sfn "../$TARGET_TRIPLET/bin/$name" "$install_prefix/bin/$TARGET_TRIPLET-$name"
     done
+
+    # ld resolves its default search directories relative to its own location.
+    # A riscv64 ld invoked as <prefix>/riscv64-linux-musl/bin/ld looks in
+    # <prefix>/riscv64-linux-musl/lib, not <prefix>/lib, and then fails with
+    # "cannot find crt1.o". Point that directory at the real lib so the
+    # layout works for every architecture.
+    if [[ ! -e "$install_prefix/$TARGET_TRIPLET/lib" ]]; then
+      ln -sfn ../lib "$install_prefix/$TARGET_TRIPLET/lib"
+    fi
   fi
 
   # A native toolchain is flat: bin/, lib/, include/, libexec/ and the target
