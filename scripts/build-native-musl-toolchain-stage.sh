@@ -502,14 +502,17 @@ stage_finish() {
   # ld resolves its default search directories relative to its own location.
   # A riscv64 ld invoked as <prefix>/riscv64-linux-musl/bin/ld looks in
   # <prefix>/riscv64-linux-musl/lib, not <prefix>/lib, and then fails with
-  # "cannot find crt1.o". Point that directory at the real lib so the layout
-  # works for every architecture. This runs unconditionally because the
-  # <target>/bin directory is created by binutils only for some targets.
-  if [[ ! -e "$install_prefix/$TARGET_TRIPLET/lib" ]]; then
-    mkdir -p "$install_prefix/$TARGET_TRIPLET"
-    ln -sfn ../lib "$install_prefix/$TARGET_TRIPLET/lib"
+  # "cannot find crt1.o". That directory already exists because libstdc++
+  # installs into it, so a symlink cannot replace it; copy the C runtime
+  # objects there instead.
+  local target_lib="$install_prefix/$TARGET_TRIPLET/lib"
+  if [[ -d "$target_lib" && ! -e "$target_lib/crt1.o" ]]; then
+    cp -a "$install_prefix/lib"/crt*.o "$target_lib/" 2>/dev/null || true
+    cp -a "$install_prefix/lib"/Scrt1.o "$target_lib/" 2>/dev/null || true
+    cp -a "$install_prefix/lib"/libc.so "$target_lib/" 2>/dev/null || true
+    cp -a "$install_prefix/lib"/ld-musl-*.so.1 "$target_lib/" 2>/dev/null || true
   fi
-  echo "target lib link: $install_prefix/$TARGET_TRIPLET/lib -> $(readlink "$install_prefix/$TARGET_TRIPLET/lib" 2>/dev/null || echo 'not a link')"
+  echo "target lib: $target_lib crt1.o=$([[ -e "$target_lib/crt1.o" ]] && echo yes || echo no)"
 
   # A native toolchain is flat: bin/, lib/, include/, libexec/ and the target
   # headers live directly under the prefix.
