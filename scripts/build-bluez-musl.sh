@@ -146,6 +146,71 @@ PY
   echo "patched configure.ac for optional glib/dbus"
 }
 
+# --enable-tools still pulls in a handful of utilities that need glib or dbus
+# even though the option itself is not tied to them:
+#
+#   mpris-proxy   links $(GLIB_LIBS) $(DBUS_LIBS), includes <dbus/dbus.h>
+#   btiottest     links $(GLIB_LIBS)
+#   bneptest      links $(GLIB_LIBS) $(DBUS_LIBS)
+#   gatt-service  includes <glib.h> and <dbus/dbus.h>
+#
+# They are removed from Makefile.tools by rewriting the specific lines that
+# list or describe them. sed is used rather than a patch because the file is
+# regenerated from Makefile.tools.in by automake during autoreconf, and the
+# edits have to survive that.
+patch_makefile_tools() {
+  local file="$BLUEZ_SRC/Makefile.tools"
+
+  grep -q 'cross-software: drop glib/dbus tools' "$file" && return 0
+
+  # One awk pass handles every case, because the entries that need removing
+  # appear both in program lists (possibly spanning continuation lines) and in
+  # per-target _SOURCES/_LDADD assignments (also possibly spanning lines).
+  # Matching them with sed gets fragile once backslash continuations are
+  # involved, so the whole rewrite is done in awk.
+  awk '
+    # Program list continuation lines. The _PROGRAMS keyword sits on the
+    # previous line, so match the tool names directly and strip just those
+    # tokens, leaving the rest of the line (and its trailing backslash) alone.
+    # The gatt-service line also carries profiles/iap/iapd, which has to go
+    # too, so that line is removed outright.
+    /tools\/gatt-service/ && !/_LDADD|_SOURCES/ { next }
+    /^[ \t]*profiles\/iap\/iapd$/ { next }
+    /tools\/mpris-proxy/ && !/_LDADD|_SOURCES|systemduserunit/ {
+      gsub(/tools\/mpris-proxy[ \t]*/, "")
+      print; next
+    }
+    /tools\/sdptool/ && !/_LDADD|_SOURCES/ {
+      gsub(/tools\/sdptool[ \t]*/, "")
+      print; next
+    }
+    /^[ \t]*tools\/btiotest tools\/bneptest \\$/ { next }
+
+    # Per-target assignments, including continuation lines.
+    /^(tools_(mpris_proxy|btiotest|bneptest|gatt_service|sdptool)|profiles_iap_iapd)_(SOURCES|LDADD) = / {
+      skip = 1
+    }
+    /^bin_PROGRAMS \+= tools\/meshctl$/ { next }
+    /^tools_meshctl_(SOURCES|LDADD) = / { skip = 1 }
+    skip {
+      if ($0 ~ /\\$/) next
+      skip = 0
+      next
+    }
+
+    # The systemd unit for mpris-proxy is gone with the tool.
+    /systemduserunit_DATA \+= tools\/mpris-proxy\.service$/ { next }
+
+    { print }
+  ' "$file" > "$file.tmp"
+  mv "$file.tmp" "$file"
+
+  printf '%s\n' '# cross-software: drop glib/dbus tools' | cat - "$file" > "$file.tmp"
+  mv "$file.tmp" "$file"
+
+  echo "patched Makefile.tools to drop glib/dbus tools"
+}
+
 patch_configure_ac
 
 # The shipped configure predates the patch, so it has to be regenerated.
@@ -156,6 +221,10 @@ done
   cd "$BLUEZ_SRC"
   autoreconf -fi >/dev/null 2>&1 || autoreconf -fi
 )
+
+# Makefile.tools is a static automake fragment included by Makefile.am, so it
+# is safe to edit after autoreconf has regenerated Makefile.in from it.
+patch_makefile_tools
 
 # Only the parts that do not need glib or dbus are kept: the GATT stack, the
 # self-contained mainloop, libbluetooth.la and the command line tools.
