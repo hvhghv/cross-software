@@ -133,10 +133,23 @@ cp -a "$INSTALL_PREFIX/." "$PACKAGE_ROOT/"
 # wpa_supplicant needs a configuration and a boot script to do anything, and
 # the TUI manager edits that same file. The overlay mirrors the target root,
 # so unpacking the archive onto / installs everything in place.
+#
+# Unlike the haveged overlay, the wpa_supplicant one keeps its own directory
+# under etc/: the configuration and the manager live in
+# etc/wpa_supplicant/wpa/ and the boot script in etc/init.d/.
 WPA_ETC_DIR=${WPA_ETC_DIR:-"$REPO_ROOT/etc/wpa_supplicant"}
 if [[ -d "$WPA_ETC_DIR" ]]; then
-  mkdir -p "$PACKAGE_ROOT/etc"
-  cp -a "$WPA_ETC_DIR/." "$PACKAGE_ROOT/etc/"
+  mkdir -p "$PACKAGE_ROOT/etc/wpa_supplicant"
+  # init.d goes to etc/init.d, everything else keeps its place under
+  # etc/wpa_supplicant.
+  if [[ -d "$WPA_ETC_DIR/init.d" ]]; then
+    mkdir -p "$PACKAGE_ROOT/etc/init.d"
+    cp -a "$WPA_ETC_DIR/init.d/." "$PACKAGE_ROOT/etc/init.d/"
+  fi
+  if [[ -d "$WPA_ETC_DIR/wpa" ]]; then
+    mkdir -p "$PACKAGE_ROOT/etc/wpa_supplicant/wpa"
+    cp -a "$WPA_ETC_DIR/wpa/." "$PACKAGE_ROOT/etc/wpa_supplicant/wpa/"
+  fi
   # Keep the scripts executable regardless of how the repo was checked out.
   while IFS= read -r script; do
     chmod 0755 "$script"
@@ -148,7 +161,7 @@ fi
 
 cat >> "$PACKAGE_ROOT/BUILD_INFO.txt" <<EOF
 package=$PACKAGE_NAME
-etc_overlay=etc/init.d/S90wpa_supplicant etc/wpa_supplicant.conf etc/wpa-tui
+etc_overlay=etc/init.d/S90wpa_supplicant etc/wpa_supplicant/wpa/wpa_supplicant.conf etc/wpa_supplicant/wpa/wpa-tui
 created_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
 

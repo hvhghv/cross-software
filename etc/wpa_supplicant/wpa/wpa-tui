@@ -1,13 +1,13 @@
 #!/bin/sh
 #
 # A small terminal UI for the wireless configuration in
-# /etc/wpa_supplicant/wpa_supplicant.conf.
+# /etc/wpa_supplicant/wpa/wpa_supplicant.conf.
 #
 # It edits the same file the boot script reads, so anything changed here takes
 # effect on the next start. Written in POSIX sh because the target images do
 # not necessarily ship bash.
 
-CONFIG=${WPA_CONFIG:-/etc/wpa_supplicant/wpa_supplicant.conf}
+CONFIG=${WPA_CONFIG:-/etc/wpa_supplicant/wpa/wpa_supplicant.conf}
 IFACE=${WPA_INTERFACE:-wlan0}
 INIT_SCRIPT=${WPA_INIT_SCRIPT:-/etc/init.d/S90wpa_supplicant}
 SCAN_TOOL=${WPA_SCAN_TOOL:-iw}

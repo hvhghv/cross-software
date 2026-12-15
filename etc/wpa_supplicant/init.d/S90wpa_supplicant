@@ -1,16 +1,16 @@
 #!/bin/sh
 #
-# Bring up the wireless interface from /etc/wpa_supplicant/wpa_supplicant.conf.
+# Bring up the wireless interface from /etc/wpa_supplicant/wpa/wpa_supplicant.conf.
 #
 # The configuration file holds one network block per access point or hotspot.
 # The block marked enabled (no "disabled=1") is used; mode=2 means the device
 # acts as an access point, anything else means it joins an existing network.
 #
-# The TUI manager in /usr/sbin/wpa-tui edits the same file, so the boot path
-# and the interactive path never disagree.
+# The TUI manager in /etc/wpa_supplicant/wpa/wpa-tui edits the same file, so the
+# boot path and the interactive path never disagree.
 
 DAEMON=${WPA_SUPPLICANT_BIN:-/usr/sbin/wpa_supplicant}
-CONFIG=${WPA_CONFIG:-/etc/wpa_supplicant/wpa_supplicant.conf}
+CONFIG=${WPA_CONFIG:-/etc/wpa_supplicant/wpa/wpa_supplicant.conf}
 IFACE=${WPA_INTERFACE:-wlan0}
 PIDFILE=${WPA_PIDFILE:-/run/wpa_supplicant.$IFACE.pid}
 LOGFILE=${WPA_LOGFILE:-/var/log/wpa_supplicant.log}
@@ -164,6 +164,7 @@ case "$1" in
     if [ -z "$tui" ]; then
       for candidate in \
         "$(dirname "$CONFIG")/wpa-tui" \
+        /etc/wpa_supplicant/wpa/wpa-tui \
         /etc/wpa_supplicant/wpa-tui \
         /usr/sbin/wpa-tui \
         /usr/bin/wpa-tui
