@@ -1,0 +1,6 @@
+#!/bin/sh
+#
+# Stop wpa_supplicant during shutdown. Mirrors S90wpa_supplicant so the
+# interface is released before the network stack goes down.
+
+exec "$(dirname "$0")/S90wpa_supplicant" stop

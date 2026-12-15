@@ -1,0 +1,266 @@
+#!/bin/sh
+#
+# A small terminal UI for the wireless configuration in
+# /etc/wpa_supplicant/wpa_supplicant.conf.
+#
+# It edits the same file the boot script reads, so anything changed here takes
+# effect on the next start. Written in POSIX sh because the target images do
+# not necessarily ship bash.
+
+CONFIG=${WPA_CONFIG:-/etc/wpa_supplicant/wpa_supplicant.conf}
+IFACE=${WPA_INTERFACE:-wlan0}
+INIT_SCRIPT=${WPA_INIT_SCRIPT:-/etc/init.d/S90wpa_supplicant}
+SCAN_TOOL=${WPA_SCAN_TOOL:-iw}
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+die() {
+  echo "$1" >&2
+  exit 1
+}
+
+need_config() {
+  [ -r "$CONFIG" ] || die "configuration not found: $CONFIG"
+}
+
+# List the SSIDs of every network block, in file order.
+list_ssids() {
+  awk '
+    /^[ \t]*network[ \t]*=[ \t]*\{/ { inside = 1; ssid = ""; next }
+    inside && /^[ \t]*\}/ { if (ssid != "") print ssid; inside = 0; next }
+    inside {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "ssid=") == 1) {
+        ssid = substr(line, 6)
+        gsub(/^"/, "", ssid); gsub(/"$/, "", ssid)
+      }
+    }
+  ' "$CONFIG"
+}
+
+# Print one field of the block whose ssid matches.
+block_field() {
+  want_ssid=$1
+  want_key=$2
+  awk -v want_ssid="$want_ssid" -v want_key="$want_key" '
+    /^[ \t]*network[ \t]*=[ \t]*\{/ { inside = 1; ssid = ""; value = ""; next }
+    inside && /^[ \t]*\}/ {
+      if (ssid == want_ssid) { print value; exit }
+      inside = 0; next
+    }
+    inside {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "ssid=") == 1) {
+        ssid = substr(line, 6); gsub(/^"/, "", ssid); gsub(/"$/, "", ssid)
+      }
+      if (index(line, want_key "=") == 1) {
+        value = substr(line, length(want_key) + 2)
+        gsub(/^"/, "", value); gsub(/"$/, "", value)
+      }
+    }
+  ' "$CONFIG"
+}
+
+# Drop the block whose ssid matches, leaving the rest of the file untouched.
+delete_block() {
+  want_ssid=$1
+  tmp="$CONFIG.tmp.$$"
+  awk -v want_ssid="$want_ssid" '
+    /^[ \t]*network[ \t]*=[ \t]*\{/ {
+      inside = 1; ssid = ""; buffer = $0 "\n"; next
+    }
+    inside {
+      buffer = buffer $0 "\n"
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "ssid=") == 1) {
+        ssid = substr(line, 6); gsub(/^"/, "", ssid); gsub(/"$/, "", ssid)
+      }
+      if (/^[ \t]*\}/) {
+        if (ssid != want_ssid) printf "%s", buffer
+        inside = 0; buffer = ""
+      }
+      next
+    }
+    { print }
+  ' "$CONFIG" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$CONFIG"
+}
+
+# Enable exactly one block, disabling the others.
+enable_block() {
+  want_ssid=$1
+  tmp="$CONFIG.tmp.$$"
+  awk -v want_ssid="$want_ssid" '
+    /^[ \t]*network[ \t]*=[ \t]*\{/ {
+      inside = 1; ssid = ""; buffer = $0 "\n"; next
+    }
+    inside {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "ssid=") == 1) {
+        ssid = substr(line, 6); gsub(/^"/, "", ssid); gsub(/"$/, "", ssid)
+      }
+      if (index(line, "disabled=") == 1) { next }
+      if (/^[ \t]*\}/) {
+        if (ssid == want_ssid) {
+          printf "%s", buffer
+          print "}"
+        } else {
+          printf "%s", buffer
+          print "\tdisabled=1"
+          print "}"
+        }
+        inside = 0; buffer = ""
+        next
+      }
+      buffer = buffer $0 "\n"
+      next
+    }
+    { print }
+  ' "$CONFIG" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$CONFIG"
+}
+
+append_block() {
+  ssid=$1
+  psk=$2
+  is_ap=$3
+  {
+    echo ""
+    echo "network={"
+    echo "	ssid=\"$ssid\""
+    echo "	psk=\"$psk\""
+    echo "	key_mgmt=WPA-PSK"
+    [ "$is_ap" = "ap" ] && echo "	mode=2"
+    echo "	disabled=1"
+    echo "}"
+  } >> "$CONFIG"
+}
+
+# ---------------------------------------------------------------------------
+# actions
+# ---------------------------------------------------------------------------
+
+show_list() {
+  need_config
+  echo "wireless networks in $CONFIG"
+  echo
+  ssids=$(list_ssids)
+  if [ -z "$ssids" ]; then
+    echo "  (none configured)"
+    return 0
+  fi
+  printf '  %-24s %-6s %s\n' SSID TYPE STATE
+  printf '%s\n' "$ssids" | while IFS= read -r ssid; do
+    [ -n "$ssid" ] || continue
+    mode=$(block_field "$ssid" mode)
+    disabled=$(block_field "$ssid" disabled)
+    if [ "$mode" = "2" ]; then kind=hotspot; else kind=station; fi
+    if [ "$disabled" = "1" ]; then state=disabled; else state=enabled; fi
+    printf '  %-24s %-6s %s\n' "$ssid" "$kind" "$state"
+  done
+}
+
+scan_networks() {
+  if ! command -v "$SCAN_TOOL" >/dev/null 2>&1; then
+    echo "scan tool not found: $SCAN_TOOL" >&2
+    echo "install iw or set WPA_SCAN_TOOL" >&2
+    return 1
+  fi
+  echo "scanning on $IFACE ..."
+  "$SCAN_TOOL" dev "$IFACE" scan 2>/dev/null \
+    | awk '/^[ \t]*SSID:/ { sub(/^[ \t]*SSID:[ \t]*/, ""); if ($0 != "") print }' \
+    | sort -u
+}
+
+do_add() {
+  need_config
+  printf 'SSID: '
+  IFS= read -r ssid
+  [ -n "$ssid" ] || die "ssid is required"
+  printf 'passphrase (8+ chars): '
+  IFS= read -r psk
+  [ -n "$psk" ] || die "passphrase is required"
+  printf 'type [station/hotspot] (station): '
+  IFS= read -r kind
+  [ -n "$kind" ] || kind=station
+  if [ "$kind" = "hotspot" ]; then
+    append_block "$ssid" "$psk" ap
+  else
+    append_block "$ssid" "$psk" station
+  fi
+  echo "added '$ssid' as $kind (disabled; enable it to use it)"
+}
+
+do_delete() {
+  need_config
+  printf 'SSID to delete: '
+  IFS= read -r ssid
+  [ -n "$ssid" ] || die "ssid is required"
+  delete_block "$ssid" || die "failed to delete '$ssid'"
+  echo "deleted '$ssid'"
+}
+
+do_enable() {
+  need_config
+  printf 'SSID to enable: '
+  IFS= read -r ssid
+  [ -n "$ssid" ] || die "ssid is required"
+  enable_block "$ssid" || die "failed to enable '$ssid'"
+  echo "enabled '$ssid' (others disabled)"
+}
+
+do_restart() {
+  if [ -x "$INIT_SCRIPT" ]; then
+    "$INIT_SCRIPT" restart
+  else
+    echo "init script not found: $INIT_SCRIPT" >&2
+    return 1
+  fi
+}
+
+menu() {
+  while true; do
+    echo
+    echo "=== wpa_supplicant manager ==="
+    echo "  1) list configured networks"
+    echo "  2) scan for access points"
+    echo "  3) add network"
+    echo "  4) delete network"
+    echo "  5) enable network"
+    echo "  6) restart wpa_supplicant"
+    echo "  0) quit"
+    printf 'choice: '
+    IFS= read -r choice || break
+    case "$choice" in
+      1) show_list ;;
+      2) scan_networks ;;
+      3) do_add ;;
+      4) do_delete ;;
+      5) do_enable ;;
+      6) do_restart ;;
+      0) break ;;
+      '') ;;
+      *) echo "unknown choice: $choice" ;;
+    esac
+  done
+}
+
+case "${1:-menu}" in
+  list)    show_list ;;
+  scan)    scan_networks ;;
+  add)     do_add ;;
+  delete)  do_delete ;;
+  enable)  do_enable ;;
+  restart) do_restart ;;
+  menu)    menu ;;
+  *)
+    echo "Usage: $0 {list|scan|add|delete|enable|restart|menu}" >&2
+    exit 1
+    ;;
+esac

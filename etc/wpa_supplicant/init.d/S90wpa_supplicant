@@ -1,0 +1,163 @@
+#!/bin/sh
+#
+# Bring up the wireless interface from /etc/wpa_supplicant/wpa_supplicant.conf.
+#
+# The configuration file holds one network block per access point or hotspot.
+# The block marked enabled (no "disabled=1") is used; mode=2 means the device
+# acts as an access point, anything else means it joins an existing network.
+#
+# The TUI manager in /usr/sbin/wpa-tui edits the same file, so the boot path
+# and the interactive path never disagree.
+
+DAEMON=${WPA_SUPPLICANT_BIN:-/usr/sbin/wpa_supplicant}
+CONFIG=${WPA_CONFIG:-/etc/wpa_supplicant/wpa_supplicant.conf}
+IFACE=${WPA_INTERFACE:-wlan0}
+PIDFILE=${WPA_PIDFILE:-/run/wpa_supplicant.$IFACE.pid}
+LOGFILE=${WPA_LOGFILE:-/var/log/wpa_supplicant.log}
+DHCP_CLIENT=${WPA_DHCP_CLIENT:-udhcpc}
+# A hotspot needs an address of its own; a station asks the access point.
+AP_ADDRESS=${WPA_AP_ADDRESS:-192.168.4.1}
+AP_NETMASK=${WPA_AP_NETMASK:-255.255.255.0}
+
+is_running() {
+  [ -s "$PIDFILE" ] || return 1
+  pid=$(cat "$PIDFILE" 2>/dev/null) || return 1
+  case "$pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ -r "/proc/$pid/comm" ] || return 1
+  IFS= read -r name < "/proc/$pid/comm" || return 1
+  [ "$name" = wpa_supplicant ]
+}
+
+# Print the value of a key inside the first enabled network block.
+config_value() {
+  key=$1
+  [ -r "$CONFIG" ] || return 1
+  awk -v want="$key" '
+    /^[ \t]*network[ \t]*=[ \t]*\{/ { inside = 1; disabled = 0; next }
+    inside && /^[ \t]*\}/ {
+      if (!disabled) { print value; exit }
+      inside = 0; value = ""; next
+    }
+    inside && /^[ \t]*disabled[ \t]*=[ \t]*1/ { disabled = 1; next }
+    inside {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, want "=") == 1) {
+        value = substr(line, length(want) + 2)
+        gsub(/^"/, "", value); gsub(/"$/, "", value)
+      }
+    }
+  ' "$CONFIG"
+}
+
+# True when the enabled block is an access point (mode=2).
+config_is_ap() {
+  mode=$(config_value mode)
+  [ "$mode" = "2" ]
+}
+
+start_wpa() {
+  [ -x "$DAEMON" ] || {
+    echo "wpa_supplicant binary not found: $DAEMON" >&2
+    return 1
+  }
+  [ -r "$CONFIG" ] || {
+    echo "wpa_supplicant config not found: $CONFIG" >&2
+    return 1
+  }
+
+  if is_running; then
+    echo "wpa_supplicant is already running on $IFACE"
+    return 0
+  fi
+
+  mkdir -p "$(dirname "$PIDFILE")" "$(dirname "$LOGFILE")" || return 1
+  rm -f "$PIDFILE"
+
+  ssid=$(config_value ssid)
+  if [ -z "$ssid" ]; then
+    echo "no enabled network in $CONFIG, skipping" >&2
+    return 0
+  fi
+
+  if config_is_ap; then
+    echo "starting access point '$ssid' on $IFACE"
+  else
+    echo "connecting to '$ssid' on $IFACE"
+  fi
+
+  "$DAEMON" -B -i "$IFACE" -c "$CONFIG" -P "$PIDFILE" -f "$LOGFILE" || {
+    echo "wpa_supplicant failed to start" >&2
+    return 1
+  }
+
+  # Wait for the link before asking for an address.
+  tries=0
+  while [ "$tries" -lt 50 ]; do
+    if [ -r "/sys/class/net/$IFACE/operstate" ]; then
+      state=$(cat "/sys/class/net/$IFACE/operstate" 2>/dev/null || echo unknown)
+      [ "$state" = "up" ] && break
+    else
+      break
+    fi
+    tries=$((tries + 1))
+    sleep 0.2
+  done
+
+  if config_is_ap; then
+    # A hotspot serves addresses itself, so it needs a static one.
+    ifconfig "$IFACE" "$AP_ADDRESS" netmask "$AP_NETMASK" up 2>/dev/null \
+      || ip addr add "$AP_ADDRESS/24" dev "$IFACE" 2>/dev/null || true
+    ip link set "$IFACE" up 2>/dev/null || true
+  elif [ -x "$(command -v "$DHCP_CLIENT" 2>/dev/null)" ]; then
+    "$DHCP_CLIENT" -i "$IFACE" -b 2>/dev/null || true
+  fi
+
+  echo "wpa_supplicant started on $IFACE"
+  return 0
+}
+
+stop_wpa() {
+  if ! is_running; then
+    rm -f "$PIDFILE"
+    return 0
+  fi
+  pid=$(cat "$PIDFILE")
+  kill "$pid" 2>/dev/null || true
+  tries=0
+  while [ "$tries" -lt 50 ] && kill -0 "$pid" 2>/dev/null; do
+    tries=$((tries + 1))
+    sleep 0.1
+  done
+  kill -9 "$pid" 2>/dev/null || true
+  rm -f "$PIDFILE"
+  echo "wpa_supplicant stopped"
+  return 0
+}
+
+case "$1" in
+  start)
+    start_wpa
+    ;;
+  stop)
+    stop_wpa
+    ;;
+  restart)
+    stop_wpa
+    start_wpa
+    ;;
+  status)
+    if is_running; then
+      echo "wpa_supplicant is running on $IFACE (pid $(cat "$PIDFILE"))"
+    else
+      echo "wpa_supplicant is not running"
+      exit 1
+    fi
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart|status}" >&2
+    exit 1
+    ;;
+esac

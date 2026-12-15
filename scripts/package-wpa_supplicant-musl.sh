@@ -130,8 +130,25 @@ rm -rf "$PACKAGE_ROOT" "$PACKAGE_FILE" "$PACKAGE_FILE.sha256"
 mkdir -p "$DIST_DIR" "$PACKAGE_ROOT"
 cp -a "$INSTALL_PREFIX/." "$PACKAGE_ROOT/"
 
+# wpa_supplicant needs a configuration and a boot script to do anything, and
+# the TUI manager edits that same file. The overlay mirrors the target root,
+# so unpacking the archive onto / installs everything in place.
+WPA_ETC_DIR=${WPA_ETC_DIR:-"$REPO_ROOT/etc/wpa_supplicant"}
+if [[ -d "$WPA_ETC_DIR" ]]; then
+  mkdir -p "$PACKAGE_ROOT/etc"
+  cp -a "$WPA_ETC_DIR/." "$PACKAGE_ROOT/etc/"
+  # Keep the scripts executable regardless of how the repo was checked out.
+  while IFS= read -r script; do
+    chmod 0755 "$script"
+  done < <(find "$PACKAGE_ROOT/etc" -type f \
+    \( -name '[SK][0-9][0-9]*' -o -name 'wpa-tui' \) 2>/dev/null || true)
+else
+  die "wpa_supplicant etc overlay not found: $WPA_ETC_DIR"
+fi
+
 cat >> "$PACKAGE_ROOT/BUILD_INFO.txt" <<EOF
 package=$PACKAGE_NAME
+etc_overlay=etc/init.d/S90wpa_supplicant etc/wpa_supplicant.conf etc/wpa-tui
 created_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
 

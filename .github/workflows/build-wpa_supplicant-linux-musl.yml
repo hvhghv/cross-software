@@ -14,6 +14,7 @@ on:
       - 'archive/hostapd-2.12.tar.gz'
       - 'archive/libnl-3.12.0.tar.gz'
       - 'archive/wpa_supplicant-2.12.tar.gz'
+      - 'etc/wpa_supplicant/**'
       - 'scripts/build-wpa_supplicant-musl.sh'
       - 'scripts/package-wpa_supplicant-musl.sh'
   pull_request:
@@ -23,6 +24,7 @@ on:
       - 'archive/hostapd-2.12.tar.gz'
       - 'archive/libnl-3.12.0.tar.gz'
       - 'archive/wpa_supplicant-2.12.tar.gz'
+      - 'etc/wpa_supplicant/**'
       - 'scripts/build-wpa_supplicant-musl.sh'
       - 'scripts/package-wpa_supplicant-musl.sh'
 
