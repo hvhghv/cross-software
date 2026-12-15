@@ -1,14 +1,19 @@
 #!/bin/sh
 #
-# A small terminal UI for the wireless configuration in
-# /etc/wpa_supplicant/wpa/wpa_supplicant.conf.
+# A small terminal UI for the wireless configuration.
 #
-# It edits the same file the boot script reads, so anything changed here takes
-# effect on the next start. Written in POSIX sh because the target images do
-# not necessarily ship bash.
+# One configuration file per interface, all in one directory:
+#
+#   /etc/wpa_supplicant/wpa/<iface>.conf
+#
+# Each file may hold several network blocks, so an interface can be pointed at
+# more than one access point and the daemon picks whichever it can reach.
+# Several interfaces can be configured at the same time; the boot script
+# starts one wpa_supplicant per file.
+#
+# Written in POSIX sh because the target images do not necessarily ship bash.
 
-CONFIG=${WPA_CONFIG:-/etc/wpa_supplicant/wpa/wpa_supplicant.conf}
-IFACE=${WPA_INTERFACE:-wlan0}
+CONFIG_DIR=${WPA_CONFIG_DIR:-/etc/wpa_supplicant/wpa}
 INIT_SCRIPT=${WPA_INIT_SCRIPT:-/etc/init.d/S90wpa_supplicant}
 SCAN_TOOL=${WPA_SCAN_TOOL:-iw}
 
@@ -21,13 +26,25 @@ die() {
   exit 1
 }
 
-need_config() {
-  [ -r "$CONFIG" ] || die "configuration not found: $CONFIG"
+# Interfaces that have a configuration file.
+list_interfaces() {
+  [ -d "$CONFIG_DIR" ] || return 0
+  for conf in "$CONFIG_DIR"/*.conf; do
+    [ -f "$conf" ] || continue
+    basename "$conf" .conf
+  done
 }
 
-# List the SSIDs of every network block, in file order.
+conf_for() {
+  echo "$CONFIG_DIR/$1.conf"
+}
+
+# SSIDs of every network block in a file, in file order.
 list_ssids() {
+  conf=$1
+  [ -r "$conf" ] || return 0
   awk '
+    { gsub(/\r/, "") }
     /^[ \t]*network[ \t]*=[ \t]*\{/ { inside = 1; ssid = ""; next }
     inside && /^[ \t]*\}/ { if (ssid != "") print ssid; inside = 0; next }
     inside {
@@ -38,14 +55,16 @@ list_ssids() {
         gsub(/^"/, "", ssid); gsub(/"$/, "", ssid)
       }
     }
-  ' "$CONFIG"
+  ' "$conf"
 }
 
-# Print one field of the block whose ssid matches.
+# One field of the block whose ssid matches.
 block_field() {
-  want_ssid=$1
-  want_key=$2
+  conf=$1
+  want_ssid=$2
+  want_key=$3
   awk -v want_ssid="$want_ssid" -v want_key="$want_key" '
+    { gsub(/\r/, "") }
     /^[ \t]*network[ \t]*=[ \t]*\{/ { inside = 1; ssid = ""; value = ""; next }
     inside && /^[ \t]*\}/ {
       if (ssid == want_ssid) { print value; exit }
@@ -62,14 +81,16 @@ block_field() {
         gsub(/^"/, "", value); gsub(/"$/, "", value)
       }
     }
-  ' "$CONFIG"
+  ' "$conf"
 }
 
 # Drop the block whose ssid matches, leaving the rest of the file untouched.
 delete_block() {
-  want_ssid=$1
-  tmp="$CONFIG.tmp.$$"
+  conf=$1
+  want_ssid=$2
+  tmp="$conf.tmp.$$"
   awk -v want_ssid="$want_ssid" '
+    { gsub(/\r/, "") }
     /^[ \t]*network[ \t]*=[ \t]*\{/ {
       inside = 1; ssid = ""; buffer = $0 "\n"; next
     }
@@ -87,15 +108,18 @@ delete_block() {
       next
     }
     { print }
-  ' "$CONFIG" > "$tmp" || { rm -f "$tmp"; return 1; }
-  mv "$tmp" "$CONFIG"
+  ' "$conf" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$conf"
 }
 
-# Enable exactly one block, disabling the others.
-enable_block() {
-  want_ssid=$1
-  tmp="$CONFIG.tmp.$$"
-  awk -v want_ssid="$want_ssid" '
+# Toggle a block on or off without touching the others.
+set_block_enabled() {
+  conf=$1
+  want_ssid=$2
+  want_state=$3
+  tmp="$conf.tmp.$$"
+  awk -v want_ssid="$want_ssid" -v want_state="$want_state" '
+    { gsub(/\r/, "") }
     /^[ \t]*network[ \t]*=[ \t]*\{/ {
       inside = 1; ssid = ""; buffer = $0 "\n"; next
     }
@@ -107,14 +131,9 @@ enable_block() {
       }
       if (index(line, "disabled=") == 1) { next }
       if (/^[ \t]*\}/) {
-        if (ssid == want_ssid) {
-          printf "%s", buffer
-          print "}"
-        } else {
-          printf "%s", buffer
-          print "\tdisabled=1"
-          print "}"
-        }
+        printf "%s", buffer
+        if (ssid == want_ssid && want_state == "off") print "\tdisabled=1"
+        print "}"
         inside = 0; buffer = ""
         next
       }
@@ -122,24 +141,40 @@ enable_block() {
       next
     }
     { print }
-  ' "$CONFIG" > "$tmp" || { rm -f "$tmp"; return 1; }
-  mv "$tmp" "$CONFIG"
+  ' "$conf" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$conf"
 }
 
 append_block() {
-  ssid=$1
-  psk=$2
-  is_ap=$3
+  conf=$1
+  ssid=$2
+  psk=$3
+  is_ap=$4
+  priority=$5
   {
     echo ""
     echo "network={"
     echo "	ssid=\"$ssid\""
     echo "	psk=\"$psk\""
     echo "	key_mgmt=WPA-PSK"
+    [ -n "$priority" ] && echo "	priority=$priority"
     [ "$is_ap" = "ap" ] && echo "	mode=2"
     echo "	disabled=1"
     echo "}"
-  } >> "$CONFIG"
+  } >> "$conf"
+}
+
+# Create a configuration file for an interface if it does not exist.
+ensure_conf() {
+  iface=$1
+  conf=$(conf_for "$iface")
+  [ -f "$conf" ] && return 0
+  mkdir -p "$CONFIG_DIR" || return 1
+  cat > "$conf" <<'EOF'
+ctrl_interface=/run/wpa_supplicant
+update_config=1
+country=CN
+EOF
 }
 
 # ---------------------------------------------------------------------------
@@ -147,39 +182,56 @@ append_block() {
 # ---------------------------------------------------------------------------
 
 show_list() {
-  need_config
-  echo "wireless networks in $CONFIG"
+  echo "wireless configuration in $CONFIG_DIR"
   echo
-  ssids=$(list_ssids)
-  if [ -z "$ssids" ]; then
-    echo "  (none configured)"
+  ifaces=$(list_interfaces)
+  if [ -z "$ifaces" ]; then
+    echo "  (no interface configured)"
     return 0
   fi
-  printf '  %-24s %-6s %s\n' SSID TYPE STATE
-  printf '%s\n' "$ssids" | while IFS= read -r ssid; do
-    [ -n "$ssid" ] || continue
-    mode=$(block_field "$ssid" mode)
-    disabled=$(block_field "$ssid" disabled)
-    if [ "$mode" = "2" ]; then kind=hotspot; else kind=station; fi
-    if [ "$disabled" = "1" ]; then state=disabled; else state=enabled; fi
-    printf '  %-24s %-6s %s\n' "$ssid" "$kind" "$state"
+  for iface in $ifaces; do
+    conf=$(conf_for "$iface")
+    echo "  $iface  ($conf)"
+    ssids=$(list_ssids "$conf")
+    if [ -z "$ssids" ]; then
+      echo "      (no network)"
+      continue
+    fi
+    printf '      %-24s %-8s %s\n' SSID TYPE STATE
+    printf '%s\n' "$ssids" | while IFS= read -r ssid; do
+      [ -n "$ssid" ] || continue
+      mode=$(block_field "$conf" "$ssid" mode)
+      disabled=$(block_field "$conf" "$ssid" disabled)
+      if [ "$mode" = "2" ]; then kind=hotspot; else kind=station; fi
+      if [ "$disabled" = "1" ]; then state=disabled; else state=enabled; fi
+      printf '      %-24s %-8s %s\n' "$ssid" "$kind" "$state"
+    done
+    echo
   done
 }
 
 scan_networks() {
+  printf 'interface to scan (wlan0): '
+  IFS= read -r iface
+  [ -n "$iface" ] || iface=wlan0
   if ! command -v "$SCAN_TOOL" >/dev/null 2>&1; then
     echo "scan tool not found: $SCAN_TOOL" >&2
     echo "install iw or set WPA_SCAN_TOOL" >&2
     return 1
   fi
-  echo "scanning on $IFACE ..."
-  "$SCAN_TOOL" dev "$IFACE" scan 2>/dev/null \
+  echo "scanning on $iface ..."
+  "$SCAN_TOOL" dev "$iface" scan 2>/dev/null \
     | awk '/^[ \t]*SSID:/ { sub(/^[ \t]*SSID:[ \t]*/, ""); if ($0 != "") print }' \
     | sort -u
 }
 
 do_add() {
-  need_config
+  printf 'interface (wlan0): '
+  IFS= read -r iface
+  [ -n "$iface" ] || iface=wlan0
+  ensure_conf "$iface" || die "cannot create configuration for $iface"
+  conf=$(conf_for "$iface")
+
   printf 'SSID: '
   IFS= read -r ssid
   [ -n "$ssid" ] || die "ssid is required"
@@ -189,30 +241,47 @@ do_add() {
   printf 'type [station/hotspot] (station): '
   IFS= read -r kind
   [ -n "$kind" ] || kind=station
+  printf 'priority (0-999, empty for none): '
+  IFS= read -r priority
+
   if [ "$kind" = "hotspot" ]; then
-    append_block "$ssid" "$psk" ap
+    append_block "$conf" "$ssid" "$psk" ap "$priority"
   else
-    append_block "$ssid" "$psk" station
+    append_block "$conf" "$ssid" "$psk" station "$priority"
   fi
-  echo "added '$ssid' as $kind (disabled; enable it to use it)"
+  echo "added '$ssid' to $iface as $kind (disabled; enable it to use it)"
 }
 
 do_delete() {
-  need_config
+  printf 'interface (wlan0): '
+  IFS= read -r iface
+  [ -n "$iface" ] || iface=wlan0
+  conf=$(conf_for "$iface")
+  [ -r "$conf" ] || die "no configuration for $iface: $conf"
   printf 'SSID to delete: '
   IFS= read -r ssid
   [ -n "$ssid" ] || die "ssid is required"
-  delete_block "$ssid" || die "failed to delete '$ssid'"
-  echo "deleted '$ssid'"
+  delete_block "$conf" "$ssid" || die "failed to delete '$ssid'"
+  echo "deleted '$ssid' from $iface"
 }
 
-do_enable() {
-  need_config
-  printf 'SSID to enable: '
+do_toggle() {
+  printf 'interface (wlan0): '
+  IFS= read -r iface
+  [ -n "$iface" ] || iface=wlan0
+  conf=$(conf_for "$iface")
+  [ -r "$conf" ] || die "no configuration for $iface: $conf"
+  printf 'SSID: '
   IFS= read -r ssid
   [ -n "$ssid" ] || die "ssid is required"
-  enable_block "$ssid" || die "failed to enable '$ssid'"
-  echo "enabled '$ssid' (others disabled)"
+  printf 'state [on/off]: '
+  IFS= read -r state
+  case "$state" in
+    on) set_block_enabled "$conf" "$ssid" on ;;
+    off) set_block_enabled "$conf" "$ssid" off ;;
+    *) die "state must be on or off" ;;
+  esac
+  echo "$ssid is now $state on $iface"
 }
 
 do_restart() {
@@ -228,11 +297,11 @@ menu() {
   while true; do
     echo
     echo "=== wpa_supplicant manager ==="
-    echo "  1) list configured networks"
+    echo "  1) list interfaces and networks"
     echo "  2) scan for access points"
     echo "  3) add network"
     echo "  4) delete network"
-    echo "  5) enable network"
+    echo "  5) enable/disable network"
     echo "  6) restart wpa_supplicant"
     echo "  0) quit"
     printf 'choice: '
@@ -242,7 +311,7 @@ menu() {
       2) scan_networks ;;
       3) do_add ;;
       4) do_delete ;;
-      5) do_enable ;;
+      5) do_toggle ;;
       6) do_restart ;;
       0) break ;;
       '') ;;
@@ -256,11 +325,11 @@ case "${1:-menu}" in
   scan)    scan_networks ;;
   add)     do_add ;;
   delete)  do_delete ;;
-  enable)  do_enable ;;
+  toggle)  do_toggle ;;
   restart) do_restart ;;
   menu)    menu ;;
   *)
-    echo "Usage: $0 {list|scan|add|delete|enable|restart|menu}" >&2
+    echo "Usage: $0 {list|scan|add|delete|toggle|restart|menu}" >&2
     exit 1
     ;;
 esac

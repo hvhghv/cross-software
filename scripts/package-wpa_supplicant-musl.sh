@@ -161,7 +161,7 @@ fi
 
 cat >> "$PACKAGE_ROOT/BUILD_INFO.txt" <<EOF
 package=$PACKAGE_NAME
-etc_overlay=etc/init.d/S90wpa_supplicant etc/wpa_supplicant/wpa/wpa_supplicant.conf etc/wpa_supplicant/wpa/wpa-tui
+etc_overlay=etc/init.d/S90wpa_supplicant etc/wpa_supplicant/wpa/wlan0.conf etc/wpa_supplicant/wpa/wpa-tui
 created_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
 

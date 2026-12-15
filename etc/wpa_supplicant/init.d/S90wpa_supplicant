@@ -1,27 +1,59 @@
 #!/bin/sh
 #
-# Bring up the wireless interface from /etc/wpa_supplicant/wpa/wpa_supplicant.conf.
+# Bring up every configured wireless interface.
 #
-# The configuration file holds one network block per access point or hotspot.
-# The block marked enabled (no "disabled=1") is used; mode=2 means the device
-# acts as an access point, anything else means it joins an existing network.
+# Each interface has its own configuration file:
 #
-# The TUI manager in /etc/wpa_supplicant/wpa/wpa-tui edits the same file, so the
-# boot path and the interactive path never disagree.
+#   /etc/wpa_supplicant/wpa/<iface>.conf
+#
+# One wpa_supplicant runs per file, so several interfaces can be up at the
+# same time. A file may hold several network blocks; in station mode the
+# daemon picks whichever enabled block it can reach (priority decides between
+# equally reachable ones), and in access point mode (mode=2) it serves the
+# hotspot described by the enabled block.
+#
+# WPA_INTERFACE restricts the run to a single interface instead of scanning
+# the configuration directory.
 
 DAEMON=${WPA_SUPPLICANT_BIN:-/usr/sbin/wpa_supplicant}
-CONFIG=${WPA_CONFIG:-/etc/wpa_supplicant/wpa/wpa_supplicant.conf}
-IFACE=${WPA_INTERFACE:-wlan0}
-PIDFILE=${WPA_PIDFILE:-/run/wpa_supplicant.$IFACE.pid}
-LOGFILE=${WPA_LOGFILE:-/var/log/wpa_supplicant.log}
+CONFIG_DIR=${WPA_CONFIG_DIR:-/etc/wpa_supplicant/wpa}
+RUN_DIR=${WPA_RUN_DIR:-/run/wpa_supplicant}
+LOG_DIR=${WPA_LOG_DIR:-/var/log}
 DHCP_CLIENT=${WPA_DHCP_CLIENT:-udhcpc}
 # A hotspot needs an address of its own; a station asks the access point.
 AP_ADDRESS=${WPA_AP_ADDRESS:-192.168.4.1}
 AP_NETMASK=${WPA_AP_NETMASK:-255.255.255.0}
 
+pidfile_for() {
+  echo "$RUN_DIR/$1.pid"
+}
+
+logfile_for() {
+  echo "$LOG_DIR/wpa_supplicant-$1.log"
+}
+
+# Every interface that has a configuration file.
+configured_interfaces() {
+  if [ -n "${WPA_INTERFACE:-}" ]; then
+    echo "$WPA_INTERFACE"
+    return 0
+  fi
+  [ -d "$CONFIG_DIR" ] || return 0
+  for conf in "$CONFIG_DIR"/*.conf; do
+    [ -f "$conf" ] || continue
+    basename "$conf" .conf
+  done
+}
+
+config_for() {
+  echo "$CONFIG_DIR/$1.conf"
+}
+
 is_running() {
-  [ -s "$PIDFILE" ] || return 1
-  pid=$(cat "$PIDFILE" 2>/dev/null) || return 1
+  iface=$1
+  pidfile=$(pidfile_for "$iface")
+  [ -s "$pidfile" ] || return 1
+  pid=$(cat "$pidfile" 2>/dev/null) || return 1
   case "$pid" in
     ''|*[!0-9]*) return 1 ;;
   esac
@@ -30,14 +62,16 @@ is_running() {
   [ "$name" = wpa_supplicant ]
 }
 
-# Print the value of a key inside the first enabled network block.
+# Print the value of a key from the first enabled network block of a file.
 config_value() {
-  key=$1
-  [ -r "$CONFIG" ] || return 1
+  conf=$1
+  key=$2
+  [ -r "$conf" ] || return 1
   awk -v want="$key" '
-    /^[ \t]*network[ \t]*=[ \t]*\{/ { inside = 1; disabled = 0; next }
+    { gsub(/\r/, "") }
+    /^[ \t]*network[ \t]*=[ \t]*\{/ { inside = 1; disabled = 0; value = ""; next }
     inside && /^[ \t]*\}/ {
-      if (!disabled) { print value; exit }
+      if (!disabled && value != "") { print value; exit }
       inside = 0; value = ""; next
     }
     inside && /^[ \t]*disabled[ \t]*=[ \t]*1/ { disabled = 1; next }
@@ -49,55 +83,91 @@ config_value() {
         gsub(/^"/, "", value); gsub(/"$/, "", value)
       }
     }
-  ' "$CONFIG"
+  ' "$conf"
 }
 
-# True when the enabled block is an access point (mode=2).
-config_is_ap() {
-  mode=$(config_value mode)
-  [ "$mode" = "2" ]
+# True when any enabled block in the file is an access point.
+config_has_ap() {
+  conf=$1
+  awk '
+    { gsub(/\r/, "") }
+    /^[ \t]*network[ \t]*=[ \t]*\{/ { inside = 1; disabled = 0; mode = ""; next }
+    inside && /^[ \t]*\}/ {
+      if (!disabled && mode == "2") { found = 1 }
+      inside = 0; mode = ""; next
+    }
+    inside && /^[ \t]*disabled[ \t]*=[ \t]*1/ { disabled = 1; next }
+    inside {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "mode=") == 1) {
+        mode = substr(line, 6)
+        gsub(/^"/, "", mode); gsub(/"$/, "", mode)
+      }
+    }
+    END { exit(found ? 0 : 1) }
+  ' "$conf"
 }
 
-start_wpa() {
+# True when the file has at least one enabled network block.
+config_has_enabled() {
+  conf=$1
+  awk '
+    { gsub(/\r/, "") }
+    /^[ \t]*network[ \t]*=[ \t]*\{/ { inside = 1; disabled = 0; next }
+    inside && /^[ \t]*\}/ {
+      if (!disabled) { found = 1 }
+      inside = 0; next
+    }
+    inside && /^[ \t]*disabled[ \t]*=[ \t]*1/ { disabled = 1; next }
+    END { exit(found ? 0 : 1) }
+  ' "$conf"
+}
+
+start_iface() {
+  iface=$1
+  conf=$(config_for "$iface")
+  pidfile=$(pidfile_for "$iface")
+  logfile=$(logfile_for "$iface")
+
   [ -x "$DAEMON" ] || {
     echo "wpa_supplicant binary not found: $DAEMON" >&2
     return 1
   }
-  [ -r "$CONFIG" ] || {
-    echo "wpa_supplicant config not found: $CONFIG" >&2
+  [ -r "$conf" ] || {
+    echo "configuration not found for $iface: $conf" >&2
     return 1
   }
 
-  if is_running; then
-    echo "wpa_supplicant is already running on $IFACE"
+  if is_running "$iface"; then
+    echo "wpa_supplicant is already running on $iface"
     return 0
   fi
 
-  mkdir -p "$(dirname "$PIDFILE")" "$(dirname "$LOGFILE")" || return 1
-  rm -f "$PIDFILE"
-
-  ssid=$(config_value ssid)
-  if [ -z "$ssid" ]; then
-    echo "no enabled network in $CONFIG, skipping" >&2
+  if ! config_has_enabled "$conf"; then
+    echo "no enabled network in $conf, skipping $iface"
     return 0
   fi
 
-  if config_is_ap; then
-    echo "starting access point '$ssid' on $IFACE"
+  mkdir -p "$RUN_DIR" "$LOG_DIR" || return 1
+  rm -f "$pidfile"
+
+  if config_has_ap "$conf"; then
+    echo "starting access point on $iface"
   else
-    echo "connecting to '$ssid' on $IFACE"
+    echo "starting station mode on $iface"
   fi
 
-  "$DAEMON" -B -i "$IFACE" -c "$CONFIG" -P "$PIDFILE" -f "$LOGFILE" || {
-    echo "wpa_supplicant failed to start" >&2
+  "$DAEMON" -B -i "$iface" -c "$conf" -P "$pidfile" -f "$logfile" || {
+    echo "wpa_supplicant failed to start on $iface" >&2
     return 1
   }
 
   # Wait for the link before asking for an address.
   tries=0
   while [ "$tries" -lt 50 ]; do
-    if [ -r "/sys/class/net/$IFACE/operstate" ]; then
-      state=$(cat "/sys/class/net/$IFACE/operstate" 2>/dev/null || echo unknown)
+    if [ -r "/sys/class/net/$iface/operstate" ]; then
+      state=$(cat "/sys/class/net/$iface/operstate" 2>/dev/null || echo unknown)
       [ "$state" = "up" ] && break
     else
       break
@@ -106,25 +176,28 @@ start_wpa() {
     sleep 0.2
   done
 
-  if config_is_ap; then
+  if config_has_ap "$conf"; then
     # A hotspot serves addresses itself, so it needs a static one.
-    ifconfig "$IFACE" "$AP_ADDRESS" netmask "$AP_NETMASK" up 2>/dev/null \
-      || ip addr add "$AP_ADDRESS/24" dev "$IFACE" 2>/dev/null || true
-    ip link set "$IFACE" up 2>/dev/null || true
-  elif [ -x "$(command -v "$DHCP_CLIENT" 2>/dev/null)" ]; then
-    "$DHCP_CLIENT" -i "$IFACE" -b 2>/dev/null || true
+    ifconfig "$iface" "$AP_ADDRESS" netmask "$AP_NETMASK" up 2>/dev/null \
+      || ip addr add "$AP_ADDRESS/24" dev "$iface" 2>/dev/null || true
+    ip link set "$iface" up 2>/dev/null || true
+  elif command -v "$DHCP_CLIENT" >/dev/null 2>&1; then
+    "$DHCP_CLIENT" -i "$iface" -b 2>/dev/null || true
   fi
 
-  echo "wpa_supplicant started on $IFACE"
+  echo "wpa_supplicant started on $iface"
   return 0
 }
 
-stop_wpa() {
-  if ! is_running; then
-    rm -f "$PIDFILE"
+stop_iface() {
+  iface=$1
+  pidfile=$(pidfile_for "$iface")
+
+  if ! is_running "$iface"; then
+    rm -f "$pidfile"
     return 0
   fi
-  pid=$(cat "$PIDFILE")
+  pid=$(cat "$pidfile")
   kill "$pid" 2>/dev/null || true
   tries=0
   while [ "$tries" -lt 50 ] && kill -0 "$pid" 2>/dev/null; do
@@ -132,38 +205,64 @@ stop_wpa() {
     sleep 0.1
   done
   kill -9 "$pid" 2>/dev/null || true
-  rm -f "$PIDFILE"
-  echo "wpa_supplicant stopped"
+  rm -f "$pidfile"
+  echo "wpa_supplicant stopped on $iface"
   return 0
+}
+
+start_all() {
+  rc=0
+  for iface in $(configured_interfaces); do
+    start_iface "$iface" || rc=1
+  done
+  return $rc
+}
+
+stop_all() {
+  for iface in $(configured_interfaces); do
+    stop_iface "$iface"
+  done
+  return 0
+}
+
+status_all() {
+  rc=0
+  found=0
+  for iface in $(configured_interfaces); do
+    found=1
+    if is_running "$iface"; then
+      echo "$iface: running (pid $(cat "$(pidfile_for "$iface")"))"
+    else
+      echo "$iface: not running"
+      rc=1
+    fi
+  done
+  [ "$found" = "1" ] || {
+    echo "no wireless interfaces configured in $CONFIG_DIR"
+    return 1
+  }
+  return $rc
 }
 
 case "$1" in
   start)
-    start_wpa
+    start_all
     ;;
   stop)
-    stop_wpa
+    stop_all
     ;;
   restart)
-    stop_wpa
-    start_wpa
+    stop_all
+    start_all
     ;;
   status)
-    if is_running; then
-      echo "wpa_supplicant is running on $IFACE (pid $(cat "$PIDFILE"))"
-    else
-      echo "wpa_supplicant is not running"
-      exit 1
-    fi
+    status_all
     ;;
   tui)
-    # The manager ships next to the configuration; fall back to the usual
-    # install locations so it works whether the overlay was unpacked onto /
-    # or the script was copied out of the package.
     tui=${WPA_TUI:-}
     if [ -z "$tui" ]; then
       for candidate in \
-        "$(dirname "$CONFIG")/wpa-tui" \
+        "$CONFIG_DIR/wpa-tui" \
         /etc/wpa_supplicant/wpa/wpa-tui \
         /etc/wpa_supplicant/wpa-tui \
         /usr/sbin/wpa-tui \
@@ -176,8 +275,7 @@ case "$1" in
       echo "wpa-tui not found" >&2
       return 1
     }
-    # Run it with the same config the boot path reads.
-    WPA_CONFIG="$CONFIG" WPA_INTERFACE="$IFACE" \
+    WPA_CONFIG_DIR="$CONFIG_DIR" WPA_RUN_DIR="$RUN_DIR" \
       WPA_INIT_SCRIPT="$0" \
       exec sh "$tui" "${2:-menu}"
     ;;
