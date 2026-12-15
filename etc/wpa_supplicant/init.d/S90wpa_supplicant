@@ -156,8 +156,32 @@ case "$1" in
       exit 1
     fi
     ;;
+  tui)
+    # The manager ships next to the configuration; fall back to the usual
+    # install locations so it works whether the overlay was unpacked onto /
+    # or the script was copied out of the package.
+    tui=${WPA_TUI:-}
+    if [ -z "$tui" ]; then
+      for candidate in \
+        "$(dirname "$CONFIG")/wpa-tui" \
+        /etc/wpa_supplicant/wpa-tui \
+        /usr/sbin/wpa-tui \
+        /usr/bin/wpa-tui
+      do
+        [ -f "$candidate" ] && { tui=$candidate; break; }
+      done
+    fi
+    [ -n "$tui" ] || {
+      echo "wpa-tui not found" >&2
+      return 1
+    }
+    # Run it with the same config the boot path reads.
+    WPA_CONFIG="$CONFIG" WPA_INTERFACE="$IFACE" \
+      WPA_INIT_SCRIPT="$0" \
+      exec sh "$tui" "${2:-menu}"
+    ;;
   *)
-    echo "Usage: $0 {start|stop|restart|status}" >&2
+    echo "Usage: $0 {start|stop|restart|status|tui}" >&2
     exit 1
     ;;
 esac
