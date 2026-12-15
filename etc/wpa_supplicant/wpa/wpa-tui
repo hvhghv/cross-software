@@ -2,14 +2,14 @@
 #
 # A small terminal UI for the wireless configuration.
 #
-# One configuration file per interface, all in one directory:
+# One configuration file per physical device:
 #
-#   /etc/wpa_supplicant/wpa/<iface>.conf
+#   /etc/wpa_supplicant/wpa/<phy>.conf
 #
-# Each file may hold several network blocks, so an interface can be pointed at
+# A file holds one or more [iface] sections, each describing a virtual
+# interface on that device (managed for a station, __ap for a hotspot). Every
+# section may hold several network blocks, so an interface can be pointed at
 # more than one access point and the daemon picks whichever it can reach.
-# Several interfaces can be configured at the same time; the boot script
-# starts one wpa_supplicant per file.
 #
 # Written in POSIX sh because the target images do not necessarily ship bash.
 
@@ -26,8 +26,7 @@ die() {
   exit 1
 }
 
-# Interfaces that have a configuration file.
-list_interfaces() {
+list_devices() {
   [ -d "$CONFIG_DIR" ] || return 0
   for conf in "$CONFIG_DIR"/*.conf; do
     [ -f "$conf" ] || continue
@@ -39,15 +38,75 @@ conf_for() {
   echo "$CONFIG_DIR/$1.conf"
 }
 
-# SSIDs of every network block in a file, in file order.
-list_ssids() {
+# Virtual interface names in a file.
+iface_names() {
   conf=$1
   [ -r "$conf" ] || return 0
   awk '
     { gsub(/\r/, "") }
-    /^[ \t]*network[ \t]*=[ \t]*\{/ { inside = 1; ssid = ""; next }
-    inside && /^[ \t]*\}/ { if (ssid != "") print ssid; inside = 0; next }
-    inside {
+    /^[ \t]*\[iface\]/ { in_section = 1; next }
+    /^[ \t]*\[/ { in_section = 0; next }
+    in_section {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "name=") == 1) {
+        name = substr(line, 6)
+        gsub(/^"/, "", name); gsub(/"$/, "", name)
+        if (name != "") print name
+      }
+    }
+  ' "$conf"
+}
+
+iface_field() {
+  conf=$1
+  want_name=$2
+  want_key=$3
+  awk -v want_name="$want_name" -v want_key="$want_key" '
+    { gsub(/\r/, "") }
+    /^[ \t]*\[iface\]/ { in_section = 1; name = ""; value = ""; next }
+    /^[ \t]*\[/ { in_section = 0; next }
+    in_section {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "name=") == 1) {
+        name = substr(line, 6)
+        gsub(/^"/, "", name); gsub(/"$/, "", name)
+      }
+      if (index(line, want_key "=") == 1) {
+        value = substr(line, length(want_key) + 2)
+        gsub(/^"/, "", value); gsub(/"$/, "", value)
+      }
+      if (name == want_name && value != "") { print value; exit }
+    }
+  ' "$conf"
+}
+
+# SSIDs of the network blocks inside one [iface] section.
+list_ssids() {
+  conf=$1
+  want_name=$2
+  [ -r "$conf" ] || return 0
+  awk -v want_name="$want_name" '
+    { gsub(/\r/, "") }
+    /^[ \t]*\[iface\]/ { in_section = 1; name = ""; inside = 0; next }
+    /^[ \t]*\[/ { in_section = 0; inside = 0; next }
+    in_section {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "name=") == 1) {
+        name = substr(line, 6)
+        gsub(/^"/, "", name); gsub(/"$/, "", name)
+      }
+    }
+    in_section && name == want_name && /^[ \t]*network[ \t]*=[ \t]*\{/ {
+      inside = 1; ssid = ""; next
+    }
+    in_section && name == want_name && inside && /^[ \t]*\}/ {
+      if (ssid != "") print ssid
+      inside = 0; next
+    }
+    in_section && name == want_name && inside {
       line = $0
       sub(/^[ \t]*/, "", line)
       if (index(line, "ssid=") == 1) {
@@ -58,23 +117,36 @@ list_ssids() {
   ' "$conf"
 }
 
-# One field of the block whose ssid matches.
 block_field() {
   conf=$1
-  want_ssid=$2
-  want_key=$3
-  awk -v want_ssid="$want_ssid" -v want_key="$want_key" '
+  want_name=$2
+  want_ssid=$3
+  want_key=$4
+  awk -v want_name="$want_name" -v want_ssid="$want_ssid" -v want_key="$want_key" '
     { gsub(/\r/, "") }
-    /^[ \t]*network[ \t]*=[ \t]*\{/ { inside = 1; ssid = ""; value = ""; next }
-    inside && /^[ \t]*\}/ {
+    /^[ \t]*\[iface\]/ { in_section = 1; name = ""; inside = 0; next }
+    /^[ \t]*\[/ { in_section = 0; inside = 0; next }
+    in_section {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "name=") == 1) {
+        name = substr(line, 6)
+        gsub(/^"/, "", name); gsub(/"$/, "", name)
+      }
+    }
+    in_section && name == want_name && /^[ \t]*network[ \t]*=[ \t]*\{/ {
+      inside = 1; ssid = ""; value = ""; next
+    }
+    in_section && name == want_name && inside && /^[ \t]*\}/ {
       if (ssid == want_ssid) { print value; exit }
       inside = 0; next
     }
-    inside {
+    in_section && name == want_name && inside {
       line = $0
       sub(/^[ \t]*/, "", line)
       if (index(line, "ssid=") == 1) {
-        ssid = substr(line, 6); gsub(/^"/, "", ssid); gsub(/"$/, "", ssid)
+        ssid = substr(line, 6)
+        gsub(/^"/, "", ssid); gsub(/"$/, "", ssid)
       }
       if (index(line, want_key "=") == 1) {
         value = substr(line, length(want_key) + 2)
@@ -84,61 +156,88 @@ block_field() {
   ' "$conf"
 }
 
-# Drop the block whose ssid matches, leaving the rest of the file untouched.
+# Drop the block whose ssid matches inside one section.
 delete_block() {
   conf=$1
-  want_ssid=$2
+  want_name=$2
+  want_ssid=$3
   tmp="$conf.tmp.$$"
-  awk -v want_ssid="$want_ssid" '
+  awk -v want_name="$want_name" -v want_ssid="$want_ssid" '
     { gsub(/\r/, "") }
-    /^[ \t]*network[ \t]*=[ \t]*\{/ {
+    /^[ \t]*\[iface\]/ { in_section = 1; name = ""; inside = 0; print; next }
+    /^[ \t]*\[/ { in_section = 0; inside = 0; print; next }
+    in_section && /^[ \t]*network[ \t]*=[ \t]*\{/ {
       inside = 1; ssid = ""; buffer = $0 "\n"; next
     }
-    inside {
+    in_section && inside {
       buffer = buffer $0 "\n"
       line = $0
       sub(/^[ \t]*/, "", line)
       if (index(line, "ssid=") == 1) {
-        ssid = substr(line, 6); gsub(/^"/, "", ssid); gsub(/"$/, "", ssid)
+        ssid = substr(line, 6)
+        gsub(/^"/, "", ssid); gsub(/"$/, "", ssid)
       }
       if (/^[ \t]*\}/) {
-        if (ssid != want_ssid) printf "%s", buffer
+        if (!(name == want_name && ssid == want_ssid)) printf "%s", buffer
         inside = 0; buffer = ""
       }
       next
+    }
+    in_section {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "name=") == 1) {
+        name = substr(line, 6)
+        gsub(/^"/, "", name); gsub(/"$/, "", name)
+      }
+      print; next
     }
     { print }
   ' "$conf" > "$tmp" || { rm -f "$tmp"; return 1; }
   mv "$tmp" "$conf"
 }
 
-# Toggle a block on or off without touching the others.
 set_block_enabled() {
   conf=$1
-  want_ssid=$2
-  want_state=$3
+  want_name=$2
+  want_ssid=$3
+  want_state=$4
   tmp="$conf.tmp.$$"
-  awk -v want_ssid="$want_ssid" -v want_state="$want_state" '
+  awk -v want_name="$want_name" -v want_ssid="$want_ssid" -v want_state="$want_state" '
     { gsub(/\r/, "") }
-    /^[ \t]*network[ \t]*=[ \t]*\{/ {
+    /^[ \t]*\[iface\]/ { in_section = 1; name = ""; inside = 0; print; next }
+    /^[ \t]*\[/ { in_section = 0; inside = 0; print; next }
+    in_section && /^[ \t]*network[ \t]*=[ \t]*\{/ {
       inside = 1; ssid = ""; buffer = $0 "\n"; next
     }
-    inside {
+    in_section && inside {
       line = $0
       sub(/^[ \t]*/, "", line)
       if (index(line, "ssid=") == 1) {
-        ssid = substr(line, 6); gsub(/^"/, "", ssid); gsub(/"$/, "", ssid)
+        ssid = substr(line, 6)
+        gsub(/^"/, "", ssid); gsub(/"$/, "", ssid)
       }
       if (index(line, "disabled=") == 1) { next }
       if (/^[ \t]*\}/) {
         printf "%s", buffer
-        if (ssid == want_ssid && want_state == "off") print "\tdisabled=1"
+        if (name == want_name && ssid == want_ssid && want_state == "off") {
+          print "\tdisabled=1"
+        }
         print "}"
         inside = 0; buffer = ""
         next
       }
       buffer = buffer $0 "\n"
       next
+    }
+    in_section {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "name=") == 1) {
+        name = substr(line, 6)
+        gsub(/^"/, "", name); gsub(/"$/, "", name)
+      }
+      print; next
     }
     { print }
   ' "$conf" > "$tmp" || { rm -f "$tmp"; return 1; }
@@ -147,27 +246,90 @@ set_block_enabled() {
 
 append_block() {
   conf=$1
-  ssid=$2
-  psk=$3
-  is_ap=$4
-  priority=$5
+  want_name=$2
+  ssid=$3
+  psk=$4
+  is_ap=$5
+  priority=$6
+  tmp="$conf.tmp.$$"
+  # Two passes: find the line where the target section ends, then insert the
+  # new block there. Appending at EOF would put it in the last section
+  # regardless of which one was asked for.
+  awk -v want_name="$want_name" -v ssid="$ssid" -v psk="$psk" \
+    -v is_ap="$is_ap" -v priority="$priority" '
+    { gsub(/\r/, "") }
+    /^[ \t]*\[iface\]/ {
+      if (in_section && name == want_name) insert_at = NR
+      in_section = 1; name = ""
+      lines[NR] = $0
+      next
+    }
+    /^[ \t]*\[/ {
+      if (in_section && name == want_name) insert_at = NR
+      in_section = 0
+      lines[NR] = $0
+      next
+    }
+    in_section {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "name=") == 1) {
+        name = substr(line, 6)
+        gsub(/^"/, "", name); gsub(/"$/, "", name)
+      }
+    }
+    { lines[NR] = $0 }
+    END {
+      if (in_section && name == want_name) insert_at = NR + 1
+      if (insert_at == 0) insert_at = NR + 1
+      for (i = 1; i <= NR; i++) {
+        if (i == insert_at) {
+          print ""
+          print "network={"
+          print "\tssid=\"" ssid "\""
+          print "\tpsk=\"" psk "\""
+          print "\tkey_mgmt=WPA-PSK"
+          if (priority != "") print "\tpriority=" priority
+          if (is_ap == "ap") print "\tmode=2"
+          print "\tdisabled=1"
+          print "}"
+        }
+        print lines[i]
+      }
+      if (insert_at > NR) {
+        print ""
+        print "network={"
+        print "\tssid=\"" ssid "\""
+        print "\tpsk=\"" psk "\""
+        print "\tkey_mgmt=WPA-PSK"
+        if (priority != "") print "\tpriority=" priority
+        if (is_ap == "ap") print "\tmode=2"
+        print "\tdisabled=1"
+        print "}"
+      }
+    }
+  ' "$conf" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$conf"
+}
+
+# Append a new [iface] section.
+append_iface() {
+  conf=$1
+  name=$2
+  type=$3
+  address=$4
   {
     echo ""
-    echo "network={"
-    echo "	ssid=\"$ssid\""
-    echo "	psk=\"$psk\""
-    echo "	key_mgmt=WPA-PSK"
-    [ -n "$priority" ] && echo "	priority=$priority"
-    [ "$is_ap" = "ap" ] && echo "	mode=2"
-    echo "	disabled=1"
-    echo "}"
+    echo "[iface]"
+    echo "name=$name"
+    echo "type=$type"
+    [ -n "$address" ] && echo "address=$address"
   } >> "$conf"
 }
 
-# Create a configuration file for an interface if it does not exist.
 ensure_conf() {
-  iface=$1
-  conf=$(conf_for "$iface")
+  dev=$1
+  conf=$(conf_for "$dev")
   [ -f "$conf" ] && return 0
   mkdir -p "$CONFIG_DIR" || return 1
   cat > "$conf" <<'EOF'
@@ -184,27 +346,39 @@ EOF
 show_list() {
   echo "wireless configuration in $CONFIG_DIR"
   echo
-  ifaces=$(list_interfaces)
-  if [ -z "$ifaces" ]; then
-    echo "  (no interface configured)"
+  devs=$(list_devices)
+  if [ -z "$devs" ]; then
+    echo "  (no device configured)"
     return 0
   fi
-  for iface in $ifaces; do
-    conf=$(conf_for "$iface")
-    echo "  $iface  ($conf)"
-    ssids=$(list_ssids "$conf")
-    if [ -z "$ssids" ]; then
-      echo "      (no network)"
+  for dev in $devs; do
+    conf=$(conf_for "$dev")
+    echo "  device $dev  ($conf)"
+    names=$(iface_names "$conf")
+    if [ -z "$names" ]; then
+      echo "      (no [iface] section)"
+      echo
       continue
     fi
-    printf '      %-24s %-8s %s\n' SSID TYPE STATE
-    printf '%s\n' "$ssids" | while IFS= read -r ssid; do
-      [ -n "$ssid" ] || continue
-      mode=$(block_field "$conf" "$ssid" mode)
-      disabled=$(block_field "$conf" "$ssid" disabled)
-      if [ "$mode" = "2" ]; then kind=hotspot; else kind=station; fi
-      if [ "$disabled" = "1" ]; then state=disabled; else state=enabled; fi
-      printf '      %-24s %-8s %s\n' "$ssid" "$kind" "$state"
+    for name in $names; do
+      type=$(iface_field "$conf" "$name" type)
+      [ -n "$type" ] || type=managed
+      if [ "$type" = "__ap" ]; then kind=hotspot; else kind=station; fi
+      echo "    iface $name  ($kind)"
+      ssids=$(list_ssids "$conf" "$name")
+      if [ -z "$ssids" ]; then
+        echo "        (no network)"
+        continue
+      fi
+      printf '        %-24s %-8s %s\n' SSID TYPE STATE
+      printf '%s\n' "$ssids" | while IFS= read -r ssid; do
+        [ -n "$ssid" ] || continue
+        mode=$(block_field "$conf" "$name" "$ssid" mode)
+        disabled=$(block_field "$conf" "$name" "$ssid" disabled)
+        if [ "$mode" = "2" ]; then bkind=hotspot; else bkind=station; fi
+        if [ "$disabled" = "1" ]; then state=disabled; else state=enabled; fi
+        printf '        %-24s %-8s %s\n' "$ssid" "$bkind" "$state"
+      done
     done
     echo
   done
@@ -225,12 +399,45 @@ scan_networks() {
     | sort -u
 }
 
+do_add_iface() {
+  printf 'device (wlan0): '
+  IFS= read -r dev
+  [ -n "$dev" ] || dev=wlan0
+  ensure_conf "$dev" || die "cannot create configuration for $dev"
+  conf=$(conf_for "$dev")
+
+  printf 'virtual interface name (%s): ' "$dev"
+  IFS= read -r name
+  [ -n "$name" ] || name=$dev
+
+  printf 'type [managed/__ap] (managed): '
+  IFS= read -r type
+  [ -n "$type" ] || type=managed
+
+  address=
+  if [ "$type" = "__ap" ]; then
+    printf 'hotspot address (192.168.4.1/24): '
+    IFS= read -r address
+  fi
+
+  append_iface "$conf" "$name" "$type" "$address"
+  echo "added iface $name ($type) to $dev"
+}
+
 do_add() {
-  printf 'interface (wlan0): '
-  IFS= read -r iface
-  [ -n "$iface" ] || iface=wlan0
-  ensure_conf "$iface" || die "cannot create configuration for $iface"
-  conf=$(conf_for "$iface")
+  printf 'device (wlan0): '
+  IFS= read -r dev
+  [ -n "$dev" ] || dev=wlan0
+  conf=$(conf_for "$dev")
+  [ -r "$conf" ] || die "no configuration for $dev: $conf"
+
+  names=$(iface_names "$conf")
+  [ -n "$names" ] || die "no [iface] section in $conf; add one first"
+  echo "interfaces: $(echo $names)"
+
+  printf 'virtual interface (%s): ' "$(echo $names | awk '{print $1}')"
+  IFS= read -r name
+  [ -n "$name" ] || name=$(echo $names | awk '{print $1}')
 
   printf 'SSID: '
   IFS= read -r ssid
@@ -238,50 +445,66 @@ do_add() {
   printf 'passphrase (8+ chars): '
   IFS= read -r psk
   [ -n "$psk" ] || die "passphrase is required"
-  printf 'type [station/hotspot] (station): '
-  IFS= read -r kind
-  [ -n "$kind" ] || kind=station
+
+  type=$(iface_field "$conf" "$name" type)
+  if [ "$type" = "__ap" ]; then
+    kind=hotspot
+  else
+    printf 'type [station/hotspot] (station): '
+    IFS= read -r kind
+    [ -n "$kind" ] || kind=station
+  fi
   printf 'priority (0-999, empty for none): '
   IFS= read -r priority
 
-  if [ "$kind" = "hotspot" ]; then
-    append_block "$conf" "$ssid" "$psk" ap "$priority"
-  else
-    append_block "$conf" "$ssid" "$psk" station "$priority"
-  fi
-  echo "added '$ssid' to $iface as $kind (disabled; enable it to use it)"
+  append_block "$conf" "$name" "$ssid" "$psk" "$kind" "$priority"
+  echo "added '$ssid' to $name as $kind (disabled; enable it to use it)"
 }
 
 do_delete() {
-  printf 'interface (wlan0): '
-  IFS= read -r iface
-  [ -n "$iface" ] || iface=wlan0
-  conf=$(conf_for "$iface")
-  [ -r "$conf" ] || die "no configuration for $iface: $conf"
+  printf 'device (wlan0): '
+  IFS= read -r dev
+  [ -n "$dev" ] || dev=wlan0
+  conf=$(conf_for "$dev")
+  [ -r "$conf" ] || die "no configuration for $dev: $conf"
+
+  names=$(iface_names "$conf")
+  echo "interfaces: $(echo $names)"
+  printf 'virtual interface: '
+  IFS= read -r name
+  [ -n "$name" ] || die "interface is required"
+
   printf 'SSID to delete: '
   IFS= read -r ssid
   [ -n "$ssid" ] || die "ssid is required"
-  delete_block "$conf" "$ssid" || die "failed to delete '$ssid'"
-  echo "deleted '$ssid' from $iface"
+  delete_block "$conf" "$name" "$ssid" || die "failed to delete '$ssid'"
+  echo "deleted '$ssid' from $name"
 }
 
 do_toggle() {
-  printf 'interface (wlan0): '
-  IFS= read -r iface
-  [ -n "$iface" ] || iface=wlan0
-  conf=$(conf_for "$iface")
-  [ -r "$conf" ] || die "no configuration for $iface: $conf"
+  printf 'device (wlan0): '
+  IFS= read -r dev
+  [ -n "$dev" ] || dev=wlan0
+  conf=$(conf_for "$dev")
+  [ -r "$conf" ] || die "no configuration for $dev: $conf"
+
+  names=$(iface_names "$conf")
+  echo "interfaces: $(echo $names)"
+  printf 'virtual interface: '
+  IFS= read -r name
+  [ -n "$name" ] || die "interface is required"
+
   printf 'SSID: '
   IFS= read -r ssid
   [ -n "$ssid" ] || die "ssid is required"
   printf 'state [on/off]: '
   IFS= read -r state
   case "$state" in
-    on) set_block_enabled "$conf" "$ssid" on ;;
-    off) set_block_enabled "$conf" "$ssid" off ;;
+    on) set_block_enabled "$conf" "$name" "$ssid" on ;;
+    off) set_block_enabled "$conf" "$name" "$ssid" off ;;
     *) die "state must be on or off" ;;
   esac
-  echo "$ssid is now $state on $iface"
+  echo "$ssid is now $state on $name"
 }
 
 do_restart() {
@@ -297,12 +520,13 @@ menu() {
   while true; do
     echo
     echo "=== wpa_supplicant manager ==="
-    echo "  1) list interfaces and networks"
+    echo "  1) list devices, interfaces and networks"
     echo "  2) scan for access points"
     echo "  3) add network"
     echo "  4) delete network"
     echo "  5) enable/disable network"
-    echo "  6) restart wpa_supplicant"
+    echo "  6) add virtual interface"
+    echo "  7) restart wpa_supplicant"
     echo "  0) quit"
     printf 'choice: '
     IFS= read -r choice || break
@@ -312,7 +536,8 @@ menu() {
       3) do_add ;;
       4) do_delete ;;
       5) do_toggle ;;
-      6) do_restart ;;
+      6) do_add_iface ;;
+      7) do_restart ;;
       0) break ;;
       '') ;;
       *) echo "unknown choice: $choice" ;;
@@ -321,15 +546,16 @@ menu() {
 }
 
 case "${1:-menu}" in
-  list)    show_list ;;
-  scan)    scan_networks ;;
-  add)     do_add ;;
-  delete)  do_delete ;;
-  toggle)  do_toggle ;;
-  restart) do_restart ;;
-  menu)    menu ;;
+  list)       show_list ;;
+  scan)       scan_networks ;;
+  add)        do_add ;;
+  add-iface)  do_add_iface ;;
+  delete)     do_delete ;;
+  toggle)     do_toggle ;;
+  restart)    do_restart ;;
+  menu)       menu ;;
   *)
-    echo "Usage: $0 {list|scan|add|delete|toggle|restart|menu}" >&2
+    echo "Usage: $0 {list|scan|add|add-iface|delete|toggle|restart|menu}" >&2
     exit 1
     ;;
 esac

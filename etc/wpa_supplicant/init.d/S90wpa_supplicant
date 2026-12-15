@@ -1,21 +1,26 @@
 #!/bin/sh
 #
-# Bring up every configured wireless interface.
+# Bring up every configured wireless device.
 #
-# Each interface has its own configuration file:
+# One configuration file per physical device:
 #
-#   /etc/wpa_supplicant/wpa/<iface>.conf
+#   /etc/wpa_supplicant/wpa/<phy>.conf
 #
-# One wpa_supplicant runs per file, so several interfaces can be up at the
-# same time. A file may hold several network blocks; in station mode the
-# daemon picks whichever enabled block it can reach (priority decides between
-# equally reachable ones), and in access point mode (mode=2) it serves the
-# hotspot described by the enabled block.
+# A file can describe several virtual interfaces on that device with [iface]
+# sections, so one radio can run a station and a hotspot at the same time when
+# the driver allows it. Before creating anything the script reads the driver's
+# "valid interface combinations" and refuses a combination the hardware cannot
+# do.
 #
-# WPA_INTERFACE restricts the run to a single interface instead of scanning
-# the configuration directory.
+# Each virtual interface gets its own wpa_supplicant, its own pid file and its
+# own log. A managed interface may hold several network blocks and connects to
+# whichever it can reach; an __ap interface serves the hotspot in its enabled
+# block.
+#
+# WPA_INTERFACE restricts the run to one physical device.
 
 DAEMON=${WPA_SUPPLICANT_BIN:-/usr/sbin/wpa_supplicant}
+IW=${WPA_IW:-iw}
 CONFIG_DIR=${WPA_CONFIG_DIR:-/etc/wpa_supplicant/wpa}
 RUN_DIR=${WPA_RUN_DIR:-/run/wpa_supplicant}
 LOG_DIR=${WPA_LOG_DIR:-/var/log}
@@ -32,8 +37,8 @@ logfile_for() {
   echo "$LOG_DIR/wpa_supplicant-$1.log"
 }
 
-# Every interface that has a configuration file.
-configured_interfaces() {
+# Physical devices that have a configuration file.
+configured_devices() {
   if [ -n "${WPA_INTERFACE:-}" ]; then
     echo "$WPA_INTERFACE"
     return 0
@@ -49,6 +54,172 @@ config_for() {
   echo "$CONFIG_DIR/$1.conf"
 }
 
+# Virtual interface names declared in a file, one per line.
+iface_names() {
+  conf=$1
+  [ -r "$conf" ] || return 0
+  awk '
+    { gsub(/\r/, "") }
+    /^[ \t]*\[iface\]/ { in_section = 1; name = ""; next }
+    /^[ \t]*\[/ { in_section = 0; next }
+    in_section {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "name=") == 1) {
+        name = substr(line, 6)
+        gsub(/^"/, "", name); gsub(/"$/, "", name)
+        if (name != "") print name
+      }
+    }
+  ' "$conf"
+}
+
+# One key from the [iface] section that declares the given name.
+iface_field() {
+  conf=$1
+  want_name=$2
+  want_key=$3
+  awk -v want_name="$want_name" -v want_key="$want_key" '
+    { gsub(/\r/, "") }
+    /^[ \t]*\[iface\]/ { in_section = 1; name = ""; value = ""; next }
+    /^[ \t]*\[/ { in_section = 0; next }
+    in_section {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "name=") == 1) {
+        name = substr(line, 6)
+        gsub(/^"/, "", name); gsub(/"$/, "", name)
+      }
+      if (index(line, want_key "=") == 1) {
+        value = substr(line, length(want_key) + 2)
+        gsub(/^"/, "", value); gsub(/"$/, "", value)
+      }
+      if (name == want_name && value != "") { print value; exit }
+    }
+  ' "$conf"
+}
+
+# True when the [iface] section that declares the given name is an AP.
+iface_is_ap() {
+  [ "$(iface_field "$1" "$2" type)" = "__ap" ]
+}
+
+# True when the [iface] section has at least one enabled network block.
+iface_has_enabled() {
+  conf=$1
+  want_name=$2
+  awk -v want_name="$want_name" '
+    { gsub(/\r/, "") }
+    /^[ \t]*\[iface\]/ { in_section = 1; name = ""; next }
+    /^[ \t]*\[/ { in_section = 0; inside = 0; next }
+    in_section {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "name=") == 1) {
+        name = substr(line, 6)
+        gsub(/^"/, "", name); gsub(/"$/, "", name)
+      }
+    }
+    in_section && name == want_name && /^[ \t]*network[ \t]*=[ \t]*\{/ {
+      inside = 1; disabled = 0; next
+    }
+    in_section && name == want_name && inside && /^[ \t]*\}/ {
+      if (!disabled) { found = 1 }
+      inside = 0; next
+    }
+    in_section && name == want_name && inside && /^[ \t]*disabled[ \t]*=[ \t]*1/ {
+      disabled = 1; next
+    }
+    END { exit(found ? 0 : 1) }
+  ' "$conf"
+}
+
+# Write the wpa_supplicant configuration for one virtual interface: the shared
+# header plus the network blocks of its own section.
+write_iface_conf() {
+  conf=$1
+  want_name=$2
+  out=$3
+  awk -v want_name="$want_name" '
+    { gsub(/\r/, "") }
+    /^[ \t]*\[iface\]/ { in_section = 1; name = ""; next }
+    /^[ \t]*\[/ { in_section = 0; next }
+    in_section {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (index(line, "name=") == 1) {
+        name = substr(line, 6)
+        gsub(/^"/, "", name); gsub(/"$/, "", name)
+      }
+    }
+    !in_section && /^[ \t]*network[ \t]*=[ \t]*\{/ { in_section = 0; next }
+    in_section && name == want_name { print }
+  ' "$conf" > "$out"
+}
+
+# Does the driver allow this combination of interface types?
+#
+# "iw phy" prints lines like
+#
+#   * #{ managed } <= 1, #{ AP } <= 1, total <= 2, #channels <= 1
+#
+# A combination is allowed when one of those lines mentions every type we are
+# about to create and its total limit is at least the number of interfaces.
+# When the driver does not report combinations at all, allow everything: some
+# older drivers simply omit the section.
+driver_allows() {
+  phy=$1
+  want_managed=$2
+  want_ap=$3
+  total=$((want_managed + want_ap))
+
+  [ -n "$phy" ] || return 0
+  command -v "$IW" >/dev/null 2>&1 || return 0
+
+  combos=$("$IW" phy "$phy" info 2>/dev/null \
+    | sed -n '/valid interface combinations/,/^[^ \t]/p')
+  [ -n "$combos" ] || return 0
+
+  printf '%s\n' "$combos" | awk -v managed="$want_managed" \
+    -v ap="$want_ap" -v total="$total" '
+    /^[ \t]*\*/ {
+      line = $0
+      has_managed = (line ~ /managed/)
+      has_ap = (line ~ /AP/)
+      limit = 0
+      if (match(line, /total[ \t]*<=[ \t]*[0-9]+/)) {
+        text = substr(line, RSTART, RLENGTH)
+        sub(/.*<=[ \t]*/, "", text)
+        limit = text + 0
+      }
+      if (managed > 0 && !has_managed) next
+      if (ap > 0 && !has_ap) next
+      if (limit >= total) { ok = 1 }
+    }
+    END { exit(ok ? 0 : 1) }
+  '
+}
+
+# The phy a device belongs to, or empty when it cannot be determined.
+phy_of() {
+  dev=$1
+  command -v "$IW" >/dev/null 2>&1 || return 0
+  "$IW" dev "$dev" info 2>/dev/null \
+    | awk '/^[ \t]*wiphy/ { print "phy" $2; exit }'
+}
+
+create_vif() {
+  dev=$1
+  name=$2
+  type=$3
+
+  [ "$name" = "$dev" ] && return 0
+  command -v "$IW" >/dev/null 2>&1 || return 1
+  # Already there from a previous run.
+  "$IW" dev "$name" info >/dev/null 2>&1 && return 0
+  "$IW" dev "$dev" interface add "$name" type "$type" >/dev/null 2>&1
+}
+
 is_running() {
   iface=$1
   pidfile=$(pidfile_for "$iface")
@@ -62,112 +233,48 @@ is_running() {
   [ "$name" = wpa_supplicant ]
 }
 
-# Print the value of a key from the first enabled network block of a file.
-config_value() {
-  conf=$1
-  key=$2
-  [ -r "$conf" ] || return 1
-  awk -v want="$key" '
-    { gsub(/\r/, "") }
-    /^[ \t]*network[ \t]*=[ \t]*\{/ { inside = 1; disabled = 0; value = ""; next }
-    inside && /^[ \t]*\}/ {
-      if (!disabled && value != "") { print value; exit }
-      inside = 0; value = ""; next
-    }
-    inside && /^[ \t]*disabled[ \t]*=[ \t]*1/ { disabled = 1; next }
-    inside {
-      line = $0
-      sub(/^[ \t]*/, "", line)
-      if (index(line, want "=") == 1) {
-        value = substr(line, length(want) + 2)
-        gsub(/^"/, "", value); gsub(/"$/, "", value)
-      }
-    }
-  ' "$conf"
-}
+start_vif() {
+  dev=$1
+  name=$2
+  conf=$3
 
-# True when any enabled block in the file is an access point.
-config_has_ap() {
-  conf=$1
-  awk '
-    { gsub(/\r/, "") }
-    /^[ \t]*network[ \t]*=[ \t]*\{/ { inside = 1; disabled = 0; mode = ""; next }
-    inside && /^[ \t]*\}/ {
-      if (!disabled && mode == "2") { found = 1 }
-      inside = 0; mode = ""; next
-    }
-    inside && /^[ \t]*disabled[ \t]*=[ \t]*1/ { disabled = 1; next }
-    inside {
-      line = $0
-      sub(/^[ \t]*/, "", line)
-      if (index(line, "mode=") == 1) {
-        mode = substr(line, 6)
-        gsub(/^"/, "", mode); gsub(/"$/, "", mode)
-      }
-    }
-    END { exit(found ? 0 : 1) }
-  ' "$conf"
-}
+  type=$(iface_field "$conf" "$name" type)
+  [ -n "$type" ] || type=managed
+  pidfile=$(pidfile_for "$name")
+  logfile=$(logfile_for "$name")
+  vif_conf="$RUN_DIR/$name.conf"
 
-# True when the file has at least one enabled network block.
-config_has_enabled() {
-  conf=$1
-  awk '
-    { gsub(/\r/, "") }
-    /^[ \t]*network[ \t]*=[ \t]*\{/ { inside = 1; disabled = 0; next }
-    inside && /^[ \t]*\}/ {
-      if (!disabled) { found = 1 }
-      inside = 0; next
-    }
-    inside && /^[ \t]*disabled[ \t]*=[ \t]*1/ { disabled = 1; next }
-    END { exit(found ? 0 : 1) }
-  ' "$conf"
-}
-
-start_iface() {
-  iface=$1
-  conf=$(config_for "$iface")
-  pidfile=$(pidfile_for "$iface")
-  logfile=$(logfile_for "$iface")
-
-  [ -x "$DAEMON" ] || {
-    echo "wpa_supplicant binary not found: $DAEMON" >&2
-    return 1
-  }
-  [ -r "$conf" ] || {
-    echo "configuration not found for $iface: $conf" >&2
-    return 1
-  }
-
-  if is_running "$iface"; then
-    echo "wpa_supplicant is already running on $iface"
+  if is_running "$name"; then
+    echo "wpa_supplicant is already running on $name"
     return 0
   fi
 
-  if ! config_has_enabled "$conf"; then
-    echo "no enabled network in $conf, skipping $iface"
+  if ! iface_has_enabled "$conf" "$name"; then
+    echo "no enabled network for $name, skipping"
     return 0
   fi
 
   mkdir -p "$RUN_DIR" "$LOG_DIR" || return 1
   rm -f "$pidfile"
 
-  if config_has_ap "$conf"; then
-    echo "starting access point on $iface"
-  else
-    echo "starting station mode on $iface"
+  if ! create_vif "$dev" "$name" "$type"; then
+    echo "cannot create virtual interface $name on $dev" >&2
+    return 1
   fi
 
-  "$DAEMON" -B -i "$iface" -c "$conf" -P "$pidfile" -f "$logfile" || {
-    echo "wpa_supplicant failed to start on $iface" >&2
+  write_iface_conf "$conf" "$name" "$vif_conf" || return 1
+
+  echo "starting $name ($type) on $dev"
+  "$DAEMON" -B -i "$name" -c "$vif_conf" -P "$pidfile" -f "$logfile" || {
+    echo "wpa_supplicant failed to start on $name" >&2
     return 1
   }
 
   # Wait for the link before asking for an address.
   tries=0
   while [ "$tries" -lt 50 ]; do
-    if [ -r "/sys/class/net/$iface/operstate" ]; then
-      state=$(cat "/sys/class/net/$iface/operstate" 2>/dev/null || echo unknown)
+    if [ -r "/sys/class/net/$name/operstate" ]; then
+      state=$(cat "/sys/class/net/$name/operstate" 2>/dev/null || echo unknown)
       [ "$state" = "up" ] && break
     else
       break
@@ -176,24 +283,26 @@ start_iface() {
     sleep 0.2
   done
 
-  if config_has_ap "$conf"; then
+  if [ "$type" = "__ap" ]; then
     # A hotspot serves addresses itself, so it needs a static one.
-    ifconfig "$iface" "$AP_ADDRESS" netmask "$AP_NETMASK" up 2>/dev/null \
-      || ip addr add "$AP_ADDRESS/24" dev "$iface" 2>/dev/null || true
-    ip link set "$iface" up 2>/dev/null || true
+    address=$(iface_field "$conf" "$name" address)
+    [ -n "$address" ] || address="$AP_ADDRESS/24"
+    ip addr add "$address" dev "$name" 2>/dev/null \
+      || ifconfig "$name" "${address%%/*}" netmask "$AP_NETMASK" up 2>/dev/null || true
+    ip link set "$name" up 2>/dev/null || true
   elif command -v "$DHCP_CLIENT" >/dev/null 2>&1; then
-    "$DHCP_CLIENT" -i "$iface" -b 2>/dev/null || true
+    "$DHCP_CLIENT" -i "$name" -b 2>/dev/null || true
   fi
 
-  echo "wpa_supplicant started on $iface"
+  echo "wpa_supplicant started on $name"
   return 0
 }
 
-stop_iface() {
-  iface=$1
-  pidfile=$(pidfile_for "$iface")
+stop_vif() {
+  name=$1
+  pidfile=$(pidfile_for "$name")
 
-  if ! is_running "$iface"; then
+  if ! is_running "$name"; then
     rm -f "$pidfile"
     return 0
   fi
@@ -206,21 +315,78 @@ stop_iface() {
   done
   kill -9 "$pid" 2>/dev/null || true
   rm -f "$pidfile"
-  echo "wpa_supplicant stopped on $iface"
+  echo "wpa_supplicant stopped on $name"
+  return 0
+}
+
+start_device() {
+  dev=$1
+  conf=$(config_for "$dev")
+  rc=0
+
+  [ -x "$DAEMON" ] || {
+    echo "wpa_supplicant binary not found: $DAEMON" >&2
+    return 1
+  }
+  [ -r "$conf" ] || {
+    echo "configuration not found for $dev: $conf" >&2
+    return 1
+  }
+
+  names=$(iface_names "$conf")
+  [ -n "$names" ] || {
+    echo "no [iface] section in $conf, skipping $dev"
+    return 0
+  }
+
+  # Count what the file asks for so the driver can be checked first.
+  want_managed=0
+  want_ap=0
+  for name in $names; do
+    if [ "$(iface_field "$conf" "$name" type)" = "__ap" ]; then
+      want_ap=$((want_ap + 1))
+    else
+      want_managed=$((want_managed + 1))
+    fi
+  done
+
+  phy=$(phy_of "$dev")
+  if ! driver_allows "$phy" "$want_managed" "$want_ap"; then
+    echo "$dev: driver does not allow $want_managed managed + $want_ap AP interfaces" >&2
+    if command -v "$IW" >/dev/null 2>&1; then
+      "$IW" phy "$phy" info 2>/dev/null \
+        | sed -n '/valid interface combinations/,/^[^ \t]/p' >&2
+    fi
+    return 1
+  fi
+
+  for name in $names; do
+    start_vif "$dev" "$name" "$conf" || rc=1
+  done
+  return $rc
+}
+
+stop_device() {
+  dev=$1
+  conf=$(config_for "$dev")
+  [ -r "$conf" ] || return 0
+  for name in $(iface_names "$conf"); do
+    stop_vif "$name"
+  done
   return 0
 }
 
 start_all() {
   rc=0
-  for iface in $(configured_interfaces); do
-    start_iface "$iface" || rc=1
+  for dev in $(configured_devices); do
+    start_device "$dev" || rc=1
   done
   return $rc
 }
 
 stop_all() {
-  for iface in $(configured_interfaces); do
-    stop_iface "$iface"
+  for dev in $(configured_devices); do
+    stop_device "$dev"
   done
   return 0
 }
@@ -228,17 +394,20 @@ stop_all() {
 status_all() {
   rc=0
   found=0
-  for iface in $(configured_interfaces); do
-    found=1
-    if is_running "$iface"; then
-      echo "$iface: running (pid $(cat "$(pidfile_for "$iface")"))"
-    else
-      echo "$iface: not running"
-      rc=1
-    fi
+  for dev in $(configured_devices); do
+    conf=$(config_for "$dev")
+    for name in $(iface_names "$conf"); do
+      found=1
+      if is_running "$name"; then
+        echo "$name: running (pid $(cat "$(pidfile_for "$name")"))"
+      else
+        echo "$name: not running"
+        rc=1
+      fi
+    done
   done
   [ "$found" = "1" ] || {
-    echo "no wireless interfaces configured in $CONFIG_DIR"
+    echo "no wireless interface configured in $CONFIG_DIR"
     return 1
   }
   return $rc
