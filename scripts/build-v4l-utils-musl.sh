@@ -163,12 +163,12 @@ echo "building argp-standalone $ARGP_STANDALONE_VERSION"
   cd "$ARGP_SRC"
   CFLAGS="$COMMON_CFLAGS" \
     "$MESON" setup "$ARGP_BUILD_DIR" \
-      --prefix="$DEPS_PREFIX/usr" \
+      --prefix=/usr \
       --buildtype=release \
       --cross-file "$ARGP_CROSS_FILE" \
       -Ddefault_library=static
   "$NINJA" -C "$ARGP_BUILD_DIR" -j "$JOBS"
-  "$NINJA" -C "$ARGP_BUILD_DIR" install
+  DESTDIR="$DEPS_PREFIX" "$MESON" install -C "$ARGP_BUILD_DIR" --no-rebuild
 )
 
 [[ -f "$DEPS_PREFIX/usr/lib/libargp.a" ]] \
@@ -230,7 +230,7 @@ cat "$CROSS_FILE"
   CFLAGS="$V4L_CFLAGS" \
   LDFLAGS="$V4L_LDFLAGS" \
     "$MESON" setup "$BUILD_DIR" \
-      --prefix="$INSTALL_PREFIX" \
+      --prefix=/ \
       --buildtype=release \
       --cross-file "$CROSS_FILE" \
       -Dbpf=disabled \
@@ -252,7 +252,17 @@ cat "$CROSS_FILE"
       "${MESON_LINKAGE_FLAGS[@]}"
 
   "$NINJA" -C "$BUILD_DIR" -j "$JOBS"
-  "$NINJA" -C "$BUILD_DIR" install
+
+  # meson's install step tries to elevate with sudo when it thinks the
+  # destination needs it, which fails on a runner without passwordless sudo:
+  #
+  #   Error executing command as another user: Not authorized
+  #   FAILED: [code=127] meson-install
+  #
+  # Installing through DESTDIR instead keeps every write inside the build
+  # tree and never asks for privileges. The prefix is / so the DESTDIR is the
+  # whole install root.
+  DESTDIR="$INSTALL_PREFIX" "$MESON" install -C "$BUILD_DIR" --no-rebuild
 )
 
 V4L2_CTL="$INSTALL_PREFIX/bin/v4l2-ctl"
