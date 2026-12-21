@@ -97,8 +97,16 @@ else
   # musl's dynamic loader only accepts ET_DYN executables, so dynamic builds
   # must stay PIE. Keep RELRO but skip BIND_NOW: full RELRO relies on the
   # loader tightening RELRO pages, which musl's _dlstart does not do.
-  V4L_CFLAGS="$V4L_CFLAGS -fPIE"
-  V4L_LDFLAGS="$V4L_LDFLAGS -pie -Wl,-z,relro"
+  #
+  # -pie goes through b_pie rather than LDFLAGS: the build also produces
+  # shared libraries, and passing -pie to those makes ld look for main():
+  #
+  #   -shared ... -pie ... Scrt1.o: undefined reference to `main'
+  #
+  # b_pie only affects executables, and it also sets the matching compile
+  # flag, so no -fPIE is needed here.
+  V4L_LDFLAGS="$V4L_LDFLAGS -Wl,-z,relro"
+  MESON_LINKAGE_FLAGS+=(-Db_pie=true)
 fi
 
 echo "software=$SOFTWARE_NAME"
@@ -173,6 +181,31 @@ echo "building argp-standalone $ARGP_STANDALONE_VERSION"
 V4L_CFLAGS="$V4L_CFLAGS -I$DEPS_PREFIX/usr/include"
 V4L_LDFLAGS="$V4L_LDFLAGS -L$DEPS_PREFIX/usr/lib"
 
+# pkg-config must only look inside the target sysroot. Without this meson
+# finds the host's x11 and enables contrib/test/pixfmt-test, which then fails
+# to compile because the musl sysroot has no X11 headers:
+#
+#   Run-time dependency x11 found: YES 1.7.5
+#   pixfmt-test.c:46:10: fatal error: X11/Xlib.h: No such file or directory
+#
+# PKG_CONFIG_LIBDIR replaces the default search path instead of adding to it.
+PKGCONFIG_WRAPPER="$BUILD_ROOT/pkg-config-sysroot.sh"
+SYSROOT_FOR_PKGCONFIG=${MUSL_SYSROOT:-}
+if [[ -z "$SYSROOT_FOR_PKGCONFIG" ]]; then
+  SYSROOT_FOR_PKGCONFIG=$("$CC" -print-sysroot 2>/dev/null || true)
+fi
+cat > "$PKGCONFIG_WRAPPER" <<WRAPPER
+#!/bin/sh
+# Restrict pkg-config to the target sysroot and the dependency prefix.
+PKG_CONFIG_LIBDIR="$SYSROOT_FOR_PKGCONFIG/usr/lib/pkgconfig:$SYSROOT_FOR_PKGCONFIG/usr/share/pkgconfig:$DEPS_PREFIX/usr/lib/pkgconfig"
+PKG_CONFIG_PATH="$DEPS_PREFIX/usr/lib/pkgconfig"
+export PKG_CONFIG_LIBDIR PKG_CONFIG_PATH
+exec pkg-config "\$@"
+WRAPPER
+chmod 0755 "$PKGCONFIG_WRAPPER"
+echo "pkg-config wrapper:"
+cat "$PKGCONFIG_WRAPPER"
+
 CROSS_FILE="$BUILD_ROOT/cross-file.txt"
 cat > "$CROSS_FILE" <<CROSS
 [binaries]
@@ -181,7 +214,7 @@ cpp = '$CXX'
 ar = '$AR'
 ranlib = '$RANLIB'
 strip = '$STRIP'
-pkgconfig = 'pkg-config'
+pkgconfig = '$PKGCONFIG_WRAPPER'
 
 [host_machine]
 system = 'linux'
