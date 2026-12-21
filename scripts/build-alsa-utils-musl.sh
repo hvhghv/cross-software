@@ -86,9 +86,24 @@ ALSA_UTILS_LDFLAGS=${ALSA_UTILS_LDFLAGS:-}
 # The library is installed static when the caller asked for a static build, so
 # the tools do not need to locate libasound at run time.
 ALSA_LIB_CONFIGURE_FLAGS=()
+ALSA_UTILS_CCLD="$CC"
 if [[ "$LINKAGE" == static ]]; then
   ALSA_LIB_CONFIGURE_FLAGS+=(--enable-static --disable-shared)
   ALSA_UTILS_LDFLAGS="$ALSA_UTILS_LDFLAGS -static"
+  # libtool consumes -static from LDFLAGS in --mode=link and drops it from the
+  # real compiler invocation, so the tools come out dynamically linked:
+  #
+  #   error: static build still has an interpreter: /lib/ld-musl-arm.so.1
+  #
+  # Wrapping the compiler driver instead is unambiguous: CCLD is what libtool
+  # invokes as the linker, so a wrapper that appends -static always wins.
+  ALSA_UTILS_CC_WRAPPER="$BUILD_ROOT/static-cc.sh"
+  cat > "$ALSA_UTILS_CC_WRAPPER" <<WRAPPER
+#!/bin/sh
+exec "$CC" -static "\$@"
+WRAPPER
+  chmod 0755 "$ALSA_UTILS_CC_WRAPPER"
+  ALSA_UTILS_CCLD="$ALSA_UTILS_CC_WRAPPER"
 else
   ALSA_LIB_CONFIGURE_FLAGS+=(--disable-static --enable-shared)
   # musl's dynamic loader only accepts ET_DYN executables, so dynamic builds
@@ -205,7 +220,8 @@ mkdir -p "$ALSA_UTILS_BUILD_DIR"
   #   topology.c: undefined reference to `snd_tplg_version'
   #
   # Supply the flag, with the library path, from the command line.
-  make -j "$JOBS" "ALSA_TOPOLOGY_LIBS=-L$DEPS_PREFIX/usr/lib -latopology"
+  make -j "$JOBS" "ALSA_TOPOLOGY_LIBS=-L$DEPS_PREFIX/usr/lib -latopology" \
+    CCLD="$ALSA_UTILS_CCLD"
   # The install hook creates the state directory with an absolute path that
   # --prefix does not affect, so it tries to write to the host:
   #
