@@ -1,0 +1,337 @@
+name: build v4l-utils linux musl
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - '*-v4l-utils'
+    paths:
+      - '.github/workflows/build-v4l-utils-linux-musl.yml'
+      - 'archive/v4l-utils-1.28.1.tar.xz'
+      - 'scripts/build-v4l-utils-musl.sh'
+      - 'scripts/package-v4l-utils-musl.sh'
+  pull_request:
+    paths:
+      - '.github/workflows/build-v4l-utils-linux-musl.yml'
+      - 'archive/v4l-utils-1.28.1.tar.xz'
+      - 'scripts/build-v4l-utils-musl.sh'
+      - 'scripts/package-v4l-utils-musl.sh'
+
+permissions:
+  contents: read
+
+env:
+  SOFTWARE_NAME: v4l-utils
+  V4L_UTILS_VERSION: '1.28.1'
+  MUSL_RELEASE_BASE: https://github.com/hvhghv/cross-software/releases/download/v15.1.0-musl-gcc
+
+jobs:
+  build-v4l-utils-linux-musl:
+    name: v4l-utils / ${{ matrix.target }} / ${{ matrix.linkage }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-linux-musl
+            toolchain_asset: musl-toolchain-x86_64-lto-nodebug.tar.gz
+            qemu_runner: ''
+            linkage: dynamic
+          - arch: x86_64
+            target: x86_64-linux-musl
+            toolchain_asset: musl-toolchain-x86_64-lto-nodebug.tar.gz
+            qemu_runner: ''
+            linkage: static
+          - arch: arm
+            target: arm-linux-musleabi
+            toolchain_asset: musl-toolchain-arm-lto-nodebug.tar.gz
+            qemu_runner: qemu-arm-static
+            linkage: dynamic
+          - arch: arm
+            target: arm-linux-musleabi
+            toolchain_asset: musl-toolchain-arm-lto-nodebug.tar.gz
+            qemu_runner: qemu-arm-static
+            linkage: static
+          - arch: aarch64
+            target: aarch64-linux-musl
+            toolchain_asset: musl-toolchain-aarch64-lto-nodebug.tar.gz
+            qemu_runner: qemu-aarch64-static
+            linkage: dynamic
+          - arch: aarch64
+            target: aarch64-linux-musl
+            toolchain_asset: musl-toolchain-aarch64-lto-nodebug.tar.gz
+            qemu_runner: qemu-aarch64-static
+            linkage: static
+          - arch: riscv64
+            target: riscv64-linux-musl
+            toolchain_asset: musl-toolchain-riscv64-lto-nodebug.tar.gz
+            qemu_runner: qemu-riscv64-static
+            linkage: dynamic
+          - arch: riscv64
+            target: riscv64-linux-musl
+            toolchain_asset: musl-toolchain-riscv64-lto-nodebug.tar.gz
+            qemu_runner: qemu-riscv64-static
+            linkage: static
+
+    steps:
+      - name: Validate v4l-utils release tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          case "$tag" in
+            *-v4l-utils) ;;
+            *)
+              echo "This workflow only releases v4l-utils tags, got: $tag" >&2
+              exit 1
+              ;;
+          esac
+          version="${tag%-v4l-utils}"
+          version="${version#v}"
+          if [ "$version" != "$V4L_UTILS_VERSION" ]; then
+            echo "Tag version $version does not match V4L_UTILS_VERSION=$V4L_UTILS_VERSION" >&2
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Restore musl toolchain cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/musl-toolchains/${{ matrix.target }}
+          key: musl-toolchain-${{ runner.os }}-${{ matrix.target }}-${{ matrix.toolchain_asset }}
+
+      - name: Install host dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            binutils \
+            bzip2 \
+            ca-certificates \
+            curl \
+            file \
+            meson \
+            ninja-build \
+            perl \
+            pkg-config \
+            qemu-user-static \
+            xz-utils
+
+      - name: Verify offline source archives
+        shell: bash
+        run: sha256sum --ignore-missing -c archive/SHA256SUMS
+
+      - name: Install musl cross toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          target='${{ matrix.target }}'
+          asset='${{ matrix.toolchain_asset }}'
+          toolchain_dir="$GITHUB_WORKSPACE/.cache/musl-toolchains/$target"
+          archive="$RUNNER_TEMP/$asset"
+
+          gcc_path=
+          if [ -d "$toolchain_dir" ]; then
+            gcc_path=$(find "$toolchain_dir" -type f -name "${target}-gcc" -print -quit)
+          fi
+
+          if [ -n "$gcc_path" ]; then
+            echo "using cached musl toolchain from $toolchain_dir"
+          else
+            rm -rf "$toolchain_dir"
+            mkdir -p "$toolchain_dir"
+            curl -L --fail --retry 5 --retry-all-errors --connect-timeout 30 \
+              -o "$archive" "$MUSL_RELEASE_BASE/$asset"
+            test -s "$archive"
+            checksum_file="$RUNNER_TEMP/musl-toolchain-SHA256SUMS"
+            curl -L --fail --retry 5 --retry-all-errors --connect-timeout 30 \
+              -o "$checksum_file" "$MUSL_RELEASE_BASE/SHA256SUMS"
+            awk -v asset="$asset" '$2 == asset { print; found=1 } END { exit !found }' \
+              "$checksum_file" > "$archive.sha256"
+            (
+              cd "$RUNNER_TEMP"
+              sha256sum -c "$(basename "$archive.sha256")"
+            )
+            tar -xzf "$archive" -C "$toolchain_dir"
+          fi
+
+          gcc_path=$(find "$toolchain_dir" -type f -name "${target}-gcc" -print -quit)
+          if [ -z "$gcc_path" ]; then
+            echo "${target}-gcc not found in $asset" >&2
+            find "$toolchain_dir" -maxdepth 4 -type f -name '*-gcc' >&2
+            exit 1
+          fi
+
+          bin_dir=$(dirname "$gcc_path")
+          root_dir=$(dirname "$bin_dir")
+          sysroot=$("$gcc_path" -print-sysroot)
+          if [ -z "$sysroot" ] || [ ! -d "$sysroot" ]; then
+            sysroot="$root_dir/$target"
+          fi
+          if [ ! -d "$sysroot" ]; then
+            echo "musl sysroot not found for $target" >&2
+            find "$root_dir" -maxdepth 2 -type d >&2
+            exit 1
+          fi
+
+          echo "$bin_dir" >> "$GITHUB_PATH"
+          {
+            echo "MUSL_CC=$gcc_path"
+            echo "MUSL_CXX=$bin_dir/$target-g++"
+            echo "MUSL_AR=$bin_dir/$target-ar"
+            echo "MUSL_RANLIB=$bin_dir/$target-ranlib"
+            echo "MUSL_STRIP=$bin_dir/$target-strip"
+            echo "MUSL_SYSROOT=$sysroot"
+          } >> "$GITHUB_ENV"
+
+          "$gcc_path" --version
+          echo "sysroot=$sysroot"
+
+      - name: Build v4l-utils
+        id: build
+        shell: bash
+        env:
+          TARGET_TRIPLET: ${{ matrix.target }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          LINKAGE: ${{ matrix.linkage }}
+          JOBS: 2
+        run: bash scripts/build-v4l-utils-musl.sh
+
+      - name: Verify binary linkage
+        shell: bash
+        env:
+          LINKAGE: ${{ matrix.linkage }}
+          V4L2_CTL_BIN: ${{ steps.build.outputs.v4l2_ctl_bin }}
+        run: |
+          set -euo pipefail
+          file "$V4L2_CTL_BIN" | tee binary.file
+          if [ "$LINKAGE" = static ]; then
+            grep -Eqi 'statically linked|static-pie linked' binary.file
+          else
+            grep -qi 'dynamically linked' binary.file
+          fi
+
+      - name: Run smoke tests
+        shell: bash
+        env:
+          LINKAGE: ${{ matrix.linkage }}
+          TARGET_TRIPLET: ${{ matrix.target }}
+          QEMU_RUNNER: ${{ matrix.qemu_runner }}
+          V4L2_CTL_BIN: ${{ steps.build.outputs.v4l2_ctl_bin }}
+        run: |
+          set -euo pipefail
+
+          read_interpreter() {
+            LC_ALL=C readelf -l "$1" \
+              | sed -n 's|.*program interpreter: \([^]]*\)\].*|\1|p' \
+              | head -n 1
+          }
+
+          run_root="${RUNNER_TEMP:-/tmp}/musl-run-root-$TARGET_TRIPLET-$LINKAGE"
+          rm -rf "$run_root"
+          mkdir -p "$run_root/lib" "$run_root/usr/lib"
+
+          libc_source=
+          if [ -d "${MUSL_SYSROOT:-}/lib" ]; then
+            cp -a "$MUSL_SYSROOT/lib/." "$run_root/lib/"
+            libc_source=$(find "$MUSL_SYSROOT" -path '*/lib/libc.so' -print -quit)
+          fi
+          if [ -d "${MUSL_SYSROOT:-}/usr/lib" ]; then
+            cp -a "$MUSL_SYSROOT/usr/lib/." "$run_root/usr/lib/"
+          fi
+
+          interp=$(read_interpreter "$V4L2_CTL_BIN" || true)
+          if [ -n "$interp" ] && [ -n "$libc_source" ]; then
+            mkdir -p "$run_root$(dirname "$interp")"
+            rm -f "$run_root$interp"
+            cp -L "$libc_source" "$run_root$interp"
+          fi
+
+          run_target() {
+            if [ -n "$QEMU_RUNNER" ]; then
+              if [ -n "$interp" ]; then
+                "$QEMU_RUNNER" -L "$run_root" "$@"
+              else
+                "$QEMU_RUNNER" "$@"
+              fi
+            elif [ -n "$interp" ]; then
+              "$run_root$interp" --library-path "$run_root/lib:$run_root/usr/lib" "$@"
+            else
+              "$@"
+            fi
+          }
+
+          # --version must work without any privileges and proves the binary
+          # itself runs on the target architecture.
+          run_target "$V4L2_CTL_BIN" --version | tee version.out
+          grep -Eqi 'v4l2-ctl' version.out
+
+          # --help exercises option parsing; v4l2-ctl exits non-zero here, so
+          # the status is not asserted, only that the program produced output.
+          set +e
+          run_target "$V4L2_CTL_BIN" --help > help.out 2>&1
+          set -e
+          cat help.out
+          grep -Eqi 'usage|v4l2-ctl' help.out
+
+      - name: Package v4l-utils
+        id: package
+        shell: bash
+        env:
+          TARGET_TRIPLET: ${{ matrix.target }}
+          LINKAGE: ${{ matrix.linkage }}
+          INSTALL_PREFIX: ${{ steps.build.outputs.install_prefix }}
+        run: bash scripts/package-v4l-utils-musl.sh
+
+      - name: Upload v4l-utils artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4l-utils-${{ env.V4L_UTILS_VERSION }}-${{ matrix.target }}-${{ matrix.linkage }}
+          path: |
+            ${{ steps.package.outputs.package_file }}
+            ${{ steps.package.outputs.checksum_file }}
+          if-no-files-found: error
+
+  release-v4l-utils:
+    name: release / v4l-utils
+    runs-on: ubuntu-22.04
+    needs:
+      - build-v4l-utils-linux-musl
+    if: startsWith(github.ref, 'refs/tags/') && endsWith(github.ref_name, '-v4l-utils')
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download v4l-utils artifacts from this run
+        uses: actions/download-artifact@v4
+        with:
+          pattern: v4l-utils-${{ env.V4L_UTILS_VERSION }}-*
+          merge-multiple: true
+          path: release-artifacts
+
+      - name: Generate combined checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-artifacts
+          rm -f SHA256SUMS
+          sha256sum *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish v4l-utils release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          files: |
+            release-artifacts/*.tar.gz
+            release-artifacts/SHA256SUMS
+          fail_on_unmatched_files: true
