@@ -169,6 +169,13 @@ ALSA_UTILS_BUILD_DIR="$BUILD_ROOT/build-alsa-utils"
 mkdir -p "$ALSA_UTILS_BUILD_DIR"
 (
   cd "$ALSA_UTILS_BUILD_DIR"
+  # The udev rules would otherwise go to the host's /lib/udev/rules.d, which
+  # the build cannot write to:
+  #
+  #   install: cannot create regular file
+  #     '/lib/udev/rules.d/90-alsa-restore.rules': Permission denied
+  #
+  # Keep them inside the install prefix instead.
   CFLAGS="$ALSA_UTILS_CFLAGS" \
   LDFLAGS="$ALSA_UTILS_LDFLAGS" \
     "$ALSA_UTILS_SRC/configure" \
@@ -177,6 +184,7 @@ mkdir -p "$ALSA_UTILS_BUILD_DIR"
       --prefix="$INSTALL_PREFIX" \
       --with-alsa-inc-prefix="$DEPS_PREFIX/usr/include" \
       --with-alsa-prefix="$DEPS_PREFIX/usr/lib" \
+      --with-udev-rules-dir="$INSTALL_PREFIX/lib/udev/rules.d" \
       --disable-nls \
       --disable-dependency-tracking \
       --disable-maintainer-mode \
