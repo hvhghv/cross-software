@@ -189,7 +189,15 @@ mkdir -p "$ALSA_UTILS_BUILD_DIR"
       --disable-alsamixer \
       --disable-alsatest \
       "${ALSA_LIB_CONFIGURE_FLAGS[@]}"
-  make -j "$JOBS"
+  # alsa-utils 1.2.13 checks for libatopology with AC_CHECK_LIB but never
+  # sets ALSA_TOPOLOGY_LIBS, while topology/Makefile.am links alsatplg
+  # against $(ALSA_TOPOLOGY_LIBS) and nothing else. The result is an empty
+  # link line:
+  #
+  #   topology.c: undefined reference to `snd_tplg_version'
+  #
+  # Supply the flag, with the library path, from the command line.
+  make -j "$JOBS" "ALSA_TOPOLOGY_LIBS=-L$DEPS_PREFIX/usr/lib -latopology"
   make install
 )
 
