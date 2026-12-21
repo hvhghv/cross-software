@@ -30,6 +30,7 @@ REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 
 SOFTWARE_NAME=${SOFTWARE_NAME:-v4l-utils}
 V4L_UTILS_VERSION=${V4L_UTILS_VERSION:-1.28.1}
+ARGP_STANDALONE_VERSION=${ARGP_STANDALONE_VERSION:-1.5.0}
 TARGET_TRIPLET=${TARGET_TRIPLET:?TARGET_TRIPLET is required}
 TARGET_ARCH=${TARGET_ARCH:-$TARGET_TRIPLET}
 LINKAGE=${LINKAGE:-static}
@@ -44,21 +45,28 @@ ARCHIVE_DIR=${ARCHIVE_DIR:-"$REPO_ROOT/archive"}
 BUILD_ROOT=${BUILD_ROOT:-"$REPO_ROOT/build/$SOFTWARE_NAME-$V4L_UTILS_VERSION-$TARGET_TRIPLET-$LINKAGE"}
 SRC_ROOT="$BUILD_ROOT/src"
 INSTALL_PREFIX="$BUILD_ROOT/install"
+DEPS_PREFIX="$BUILD_ROOT/deps"
 
 V4L_UTILS_ARCHIVE="$ARCHIVE_DIR/v4l-utils-$V4L_UTILS_VERSION.tar.xz"
+ARGP_ARCHIVE="$ARCHIVE_DIR/argp-standalone-$ARGP_STANDALONE_VERSION.tar.gz"
 
 [[ -f "$V4L_UTILS_ARCHIVE" ]] || die "missing v4l-utils archive: $V4L_UTILS_ARCHIVE"
+[[ -f "$ARGP_ARCHIVE" ]] || die "missing argp-standalone archive: $ARGP_ARCHIVE"
 
 if command -v sha256sum >/dev/null 2>&1 && [[ -f "$ARCHIVE_DIR/SHA256SUMS" ]]; then
   (cd "$REPO_ROOT" && sha256sum --ignore-missing -c archive/SHA256SUMS)
 fi
 
 rm -rf "$BUILD_ROOT"
-mkdir -p "$SRC_ROOT" "$INSTALL_PREFIX"
+mkdir -p "$SRC_ROOT" "$INSTALL_PREFIX" "$DEPS_PREFIX"
 
 tar -xf "$V4L_UTILS_ARCHIVE" -C "$SRC_ROOT"
 V4L_UTILS_SRC="$SRC_ROOT/v4l-utils-$V4L_UTILS_VERSION"
 [[ -d "$V4L_UTILS_SRC" ]] || die "extracted v4l-utils source not found: $V4L_UTILS_SRC"
+
+tar -xf "$ARGP_ARCHIVE" -C "$SRC_ROOT"
+ARGP_SRC="$SRC_ROOT/argp-standalone-$ARGP_STANDALONE_VERSION"
+[[ -d "$ARGP_SRC" ]] || die "extracted argp-standalone source not found: $ARGP_SRC"
 
 CC=$(resolve_tool "${MUSL_CC:-$TARGET_TRIPLET-gcc}")
 CXX=$(resolve_tool "${MUSL_CXX:-$TARGET_TRIPLET-g++}")
@@ -117,6 +125,53 @@ case "$TARGET_TRIPLET" in
   arm-*) meson_endian=little ;;
   *) meson_endian=little ;;
 esac
+
+# musl has no argp: it is a GNU extension that glibc provides. v4l-utils
+# checks for argp_parse and falls back to linking -largp, which then fails
+# because the library is not there either:
+#
+#   meson.build:168:4: ERROR: C shared or static library 'argp' not found
+#
+# Build argp-standalone first and point the v4l-utils build at it. It is a
+# plain static library with one header, so the dep prefix is enough.
+ARGP_BUILD_DIR="$BUILD_ROOT/build-argp"
+ARGP_CROSS_FILE="$BUILD_ROOT/cross-file-argp.txt"
+cat > "$ARGP_CROSS_FILE" <<CROSS
+[binaries]
+c = '$CC'
+ar = '$AR'
+ranlib = '$RANLIB'
+strip = '$STRIP'
+
+[host_machine]
+system = 'linux'
+cpu_family = '$meson_cpu_family'
+cpu = '$meson_cpu_family'
+endian = '$meson_endian'
+CROSS
+
+echo "building argp-standalone $ARGP_STANDALONE_VERSION"
+(
+  cd "$ARGP_SRC"
+  CFLAGS="$COMMON_CFLAGS" \
+    "$MESON" setup "$ARGP_BUILD_DIR" \
+      --prefix="$DEPS_PREFIX/usr" \
+      --buildtype=release \
+      --cross-file "$ARGP_CROSS_FILE" \
+      -Ddefault_library=static
+  "$NINJA" -C "$ARGP_BUILD_DIR" -j "$JOBS"
+  "$NINJA" -C "$ARGP_BUILD_DIR" install
+)
+
+[[ -f "$DEPS_PREFIX/usr/lib/libargp.a" ]] \
+  || die "argp-standalone was not installed: $DEPS_PREFIX/usr/lib/libargp.a"
+[[ -f "$DEPS_PREFIX/usr/include/argp.h" ]] \
+  || die "argp.h was not installed: $DEPS_PREFIX/usr/include/argp.h"
+
+# The dep prefix has to be visible to the compiler for find_library('argp')
+# and for the header search.
+V4L_CFLAGS="$V4L_CFLAGS -I$DEPS_PREFIX/usr/include"
+V4L_LDFLAGS="$V4L_LDFLAGS -L$DEPS_PREFIX/usr/lib"
 
 CROSS_FILE="$BUILD_ROOT/cross-file.txt"
 cat > "$CROSS_FILE" <<CROSS

@@ -10,12 +10,14 @@ on:
       - '*-v4l-utils'
     paths:
       - '.github/workflows/build-v4l-utils-linux-musl.yml'
+      - 'archive/argp-standalone-1.5.0.tar.gz'
       - 'archive/v4l-utils-1.28.1.tar.xz'
       - 'scripts/build-v4l-utils-musl.sh'
       - 'scripts/package-v4l-utils-musl.sh'
   pull_request:
     paths:
       - '.github/workflows/build-v4l-utils-linux-musl.yml'
+      - 'archive/argp-standalone-1.5.0.tar.gz'
       - 'archive/v4l-utils-1.28.1.tar.xz'
       - 'scripts/build-v4l-utils-musl.sh'
       - 'scripts/package-v4l-utils-musl.sh'
