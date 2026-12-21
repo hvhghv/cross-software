@@ -277,13 +277,14 @@ jobs:
           run_target "$V4L2_CTL_BIN" --version | tee version.out
           grep -Eqi 'v4l2-ctl' version.out
 
-          # --help exercises option parsing; v4l2-ctl exits non-zero here, so
-          # the status is not asserted, only that the program produced output.
+          # --help exercises option parsing. v4l2-ctl prints its option list
+          # ("General/Common options:") rather than a usage line, so match on
+          # an option name instead of the program name.
           set +e
           run_target "$V4L2_CTL_BIN" --help > help.out 2>&1
           set -e
           cat help.out
-          grep -Eqi 'usage|v4l2-ctl' help.out
+          grep -Eqi 'options|--all|--get-ctrl' help.out
 
       - name: Package v4l-utils
         id: package
