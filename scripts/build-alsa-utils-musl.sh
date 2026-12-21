@@ -206,7 +206,14 @@ mkdir -p "$ALSA_UTILS_BUILD_DIR"
   #
   # Supply the flag, with the library path, from the command line.
   make -j "$JOBS" "ALSA_TOPOLOGY_LIBS=-L$DEPS_PREFIX/usr/lib -latopology"
-  make install
+  # The install hook creates the state directory with an absolute path that
+  # --prefix does not affect, so it tries to write to the host:
+  #
+  #   mkdir -p -m 0755 /var/lib/alsa
+  #   mkdir: cannot create directory '/var/lib/alsa': Permission denied
+  #
+  # Redirect it into the install prefix.
+  make install "ASOUND_STATE_DIR=$INSTALL_PREFIX/var/lib/alsa"
 )
 
 ALSA_CTL="$INSTALL_PREFIX/sbin/alsactl"
