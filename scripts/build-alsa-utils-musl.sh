@@ -156,6 +156,14 @@ export PKG_CONFIG="$PKGCONFIG_WRAPPER"
 export PKG_CONFIG_LIBDIR="$DEPS_PREFIX/usr/lib/pkgconfig"
 export PKG_CONFIG_PATH="$DEPS_PREFIX/usr/lib/pkgconfig"
 
+# alsa-utils does not use pkg-config. Its configure takes the library
+# location through --with-alsa-inc-prefix and --with-alsa-prefix, and
+# otherwise leaves ALSA_CFLAGS empty:
+#
+#   checking for ALSA CFLAGS...
+#   alsactl.h:2:10: fatal error: alsa/asoundlib.h: No such file or directory
+#
+# Point both at the dependency prefix.
 echo "building alsa-utils $ALSA_UTILS_VERSION"
 ALSA_UTILS_BUILD_DIR="$BUILD_ROOT/build-alsa-utils"
 mkdir -p "$ALSA_UTILS_BUILD_DIR"
@@ -167,6 +175,8 @@ mkdir -p "$ALSA_UTILS_BUILD_DIR"
       --build="$BUILD_TRIPLET" \
       --host="$TARGET_TRIPLET" \
       --prefix="$INSTALL_PREFIX" \
+      --with-alsa-inc-prefix="$DEPS_PREFIX/usr/include" \
+      --with-alsa-prefix="$DEPS_PREFIX/usr/lib" \
       --disable-nls \
       --disable-dependency-tracking \
       --disable-maintainer-mode \
